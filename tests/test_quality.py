@@ -96,7 +96,7 @@ def test_repeated_script_is_filtered_and_weak_context_fails_review(settings):
 
 
 def test_title_prefers_a_complete_line_without_a_contextual_lead():
-    units = [Unit(0, 14, "크롬을 다운로드해 설치합니다."), Unit(14.2, 30, "그러면 이제 저장 폴더가 열립니다.")]
+    units = [Unit(0, 14, "크롬을 다운로드하면 됩니다"), Unit(14.2, 30, "그러면 이제 저장 폴더가 열립니다")]
     pick = Selection(id="0-1", scores=[8] * 7, title_unit=1, summary_units=[0, 1])
     clip = result_for(units, Option(0, 1, 0, 30, 85), pick)
     assert clip.title == units[0].text

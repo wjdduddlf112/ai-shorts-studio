@@ -17,7 +17,7 @@ CRITERIA = (
 )
 WEIGHTS = (13, 19, 18, 18, 9, 18, 5)
 TERMINAL = re.compile(r"""[.!?。？！]['"”’」』)]*$""")
-KOREAN_ENDING = re.compile(r"(습니다|읍니다|세요|해요|했다|한다|된다|이다|예요|이에요|네요|군요|죠)$")
+KOREAN_ENDING = re.compile(r"(니다|세요|해요|했다|한다|된다|이다|예요|이에요|네요|군요|죠)$")
 CONTINUATION = re.compile(r"(는데요|은데요|인데요|고요|또는|혹은|다면|시면|으면|라면|려면|하셔서|해서|때문에)$")
 ELLIPSIS = re.compile(r"""(?:…|\.{2,})['"”’」』)]*$""")
 WEAK_START = re.compile(r"^(그리고|그래서|그런데|근데|하지만|그러니까|그러면|이것은|아까|방금|그것은|또한)\b")
