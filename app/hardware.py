@@ -125,7 +125,12 @@ def whisper_profile(settings: Settings, hardware: Hardware) -> tuple[str, str, s
     model = conf.model
     if model == "auto":
         if compute:
-            model = "medium" if hardware.vram_mib >= 8000 else "small"
+            if compute in ("int8_float16", "float16") and hardware.vram_mib >= 6000 and hardware.ram_gib >= 8:
+                model = "large-v3-turbo"
+            else:
+                model = "medium" if hardware.vram_mib >= 8000 else "small"
+        elif hardware.ram_gib >= 8 and hardware.logical_cpus >= 3:
+            model = "large-v3-turbo"
         else:
             model = "small" if hardware.ram_gib >= 8 else "base"
     return (model, "cuda", compute) if compute else (model, "cpu", "int8")

@@ -23,7 +23,7 @@ def test_selects_a_supported_cuda_compute_type(monkeypatch, settings, hardware):
     probe = cuda.check_runtime()
     assert checks == ["cuBLAS"]
     assert probe.devices == 2 and probe.compute_type == "int8_float32"
-    hw = replace(hardware, cuda_visible=True, cuda=probe, vram_mib=8192, ram_gib=9)
+    hw = replace(hardware, cuda_visible=True, cuda=probe, vram_mib=8192, ram_gib=9, logical_cpus=2)
     assert whisper_profile(settings, hw) == ("medium", "cuda", "int8_float32")
 
     settings.whisper.device = "cpu"

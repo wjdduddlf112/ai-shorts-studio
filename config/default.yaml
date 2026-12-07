@@ -10,7 +10,11 @@ whisper:
   device: auto
   cpu_threads: 0
   beam_size: 5
-  vad_min_silence_ms: 550
+  vad_min_silence_ms: 480
+  vad_threshold: 0.45
+  vad_speech_pad_ms: 400
+  condition_on_previous_text: false
+  glossary: {}
 highlights:
   mode: auto
   ollama_url: http://127.0.0.1:11434
@@ -27,6 +31,7 @@ layout:
   background: blur
   pip_region: null
   slides_region: null
+  slides_share: 0.52
 render:
   width: 1080
   height: 1920
@@ -34,6 +39,9 @@ render:
   crf: 20
   preset: veryfast
   threads: 0
+  normalize_audio: true
+  integrated_lufs: -16
+  true_peak_dbtp: -1.5
 watch:
   poll_seconds: 2
   stable_seconds: 15

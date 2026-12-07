@@ -67,12 +67,13 @@ LLM을 사용하려면 별도 터미널에서 `ollama serve`를 시작하고, `o
 
 | 설정 | 기본 동작 |
 | --- | --- |
-| `whisper.model`, `whisper.device` | CUDA를 사용할 수 있으면 Small을 선택합니다. 감지된 NVIDIA VRAM이 약 8GB 이상이면 Medium을 선택합니다. CPU는 RAM 8GiB 이상에서 Small, 그 아래에서 Base를 사용합니다. CUDA 초기화 또는 추론 실패 시 동일 모델로 CPU int8을 재시도합니다. |
-| `highlights.mode`, `highlights.ollama_model` | `auto`에서 로컬 Qwen 2.5 1.5B를 기본으로 사용합니다. VRAM 약 8GB 이상, RAM 8GiB 이상이면 7B를 우선합니다. 선택 가능한 로컬 모델이 없거나 응답 검증에 실패하면 규칙 기반 결과를 사용하고 이유를 기록합니다. `rules`는 모델 호출을 생략합니다. |
+| `whisper.model`, `whisper.device` | 자동 모드는 RAM 8GiB 이상에서 FP16 CUDA 및 VRAM 6000MiB 이상 또는 CPU 논리 코어 3개 이상이면 Large-v3 Turbo를 우선합니다. 그 밖의 CUDA 장치와 제한된 CPU에는 Medium·Small·Base 중 해당 조건에 맞는 모델을 사용합니다. CUDA 초기화·추론 실패 시 같은 모델을 CPU int8로 재시도합니다. |
+| `whisper.glossary`, `brand.review_with_ollama` | 사전의 키를 Whisper 인식 힌트로 사용합니다. 자막 교정을 켜면 로컬 Ollama가 사전에 등록된 오인식 표기를 문맥에 맞는 전문용어로 교체할지만 판단합니다. 원본 대본과 타임스탬프는 보존하고 승인된 변경을 `report.json`에 기록합니다. |
+| `highlights.mode`, `highlights.ollama_model` | `auto`에서 로컬 Qwen 2.5 1.5B를 기본으로 사용합니다. VRAM 약 8GB 이상, RAM 8GiB 이상이면 7B를 우선합니다. 선택 가능한 로컬 모델이 없거나 응답 검증에 실패하면 규칙 기반 결과를 사용하고 이유를 기록합니다. `rules`는 후보 선정에 Ollama를 사용하지 않습니다. |
 | `highlights.max_clips`, `highlights.min_score` | 영상당 최대 5개입니다. 30~60초를 선호하며 15~90초를 허용합니다. 점수가 낮거나 이미 선택된 구간과 상당 부분 겹치는 후보를 제외합니다. |
 | `layout.mode` | `auto`, `face_focus`, `presentation`, `original_fit` 중 선택합니다. 안정적인 얼굴이나 PIP를 찾기 어려우면 `original_fit`을 사용합니다. |
-| `layout.pip_region`, `layout.slides_region` | 수동 박스를 지정합니다. 가로·세로를 각각 0~1로 정규화한 `x`, `y`, `width`, `height`를 씁니다. PIP만 지정하면 상단에 원본 화면이 들어갑니다. |
-| `render` | 1080×1920, 30fps, H.264, AAC, yuv420p MP4입니다. 해상도를 변경할 때는 9:16의 짝수 픽셀 크기를 사용합니다. |
+| `layout.pip_region`, `layout.slides_region` | 가로·세로를 각각 0~1로 정규화한 `x`, `y`, `width`, `height`로 영역을 지정합니다. PIP만 지정하면 상단에 원본 화면이 들어갑니다. `slides_share`는 슬라이드에 배정할 높이 비율입니다. |
+| `render` | 1080×1920, 30fps, H.264, AAC, yuv420p MP4입니다. `normalize_audio`는 기본 활성화되며 `integrated_lufs` −16, `true_peak_dbtp` −1.5를 목표로 FFmpeg 이중 패스 정규화를 적용합니다. |
 | `brand` | 기본은 흰 자막, 파란 키워드, 어두운 외곽선, 2줄 이내입니다. 폰트, 글자 크기, 색, 위치, 강조 단어, 상단 제목과 로고를 조정할 수 있습니다. `font_dir`을 사용하면 포함할 TTF·OTF·TTC를 지정할 수 있습니다. |
 | `watch` | 기본적으로 2초마다 입력 폴더를 확인합니다. 파일 크기와 수정 시간이 15초 동안 유지되면 시작하며, Windows에서는 쓰기 핸들이 열려 있는지도 확인합니다. |
 
@@ -88,11 +89,13 @@ GPU를 사용하려면 CUDA 12.8을 지원하는 NVIDIA 드라이버와 CUDA 12�
 
 ## 하이라이트와 자막
 
-FFprobe로 입력 메타데이터를 읽고, Faster-Whisper가 VAD를 적용해 발화와 단어별 타임스탬프를 추출합니다. 대본 JSON에는 단어 확률, 구간 평균 로그 확률, 무음 확률이 포함됩니다. 대본은 원본의 SHA-256, Whisper 모델과 분석 옵션을 기준으로 캐시합니다.
+FFprobe로 입력 메타데이터를 읽고, Faster-Whisper가 VAD를 적용해 발화와 단어별 타임스탬프를 추출합니다. VAD의 음성 임계값, 최소 쉼 길이, 앞뒤 여유 시간을 설정할 수 있습니다. 대본 JSON에는 단어 확률, 구간 평균 로그 확률, 무음 확률이 포함됩니다. 원본 SHA-256, 모델, 인식 옵션이 일치하면 대본 캐시를 재사용합니다.
 
-긴 대본은 겹치는 창으로 나눠 분석합니다. Qwen은 프로그램이 추린 발화 경계 후보를 평가합니다. 각 후보는 도입 3초의 흥미, 독립성, 완결성, 정보 전달, 시청자 관심도, 맥락 보존, 간결성의 점수를 받습니다. 프로그램이 구간 ID와 제목·요약에 쓸 문장 번호를 원본 대본과 대조합니다. 제목, 핵심 요약, 해시태그에는 대본에서 추출한 표현을 사용합니다. 규칙 기반 후보는 `method: rules`로 기록됩니다. 적합한 구간이 없으면 대본, 빈 후보 목록, 처리 보고서를 저장합니다.
+`whisper.glossary`는 `{크롬: [크럼], 위키문헌: []}`처럼 올바른 표기를 키로, 검토할 오인식을 목록으로 지정합니다. `review_with_ollama`를 켰을 때에만 오인식 교체를 검토합니다. 제목, 핵심 요약, 해시태그에는 대본에서 추출한 표현을 사용합니다.
 
-Face Focus는 OpenCV가 반복 감지한 얼굴 위치를 평활화해 크롭합니다. Presentation은 화면을 상하로 나누고 코너의 PIP 얼굴을 하단에 확대합니다. 자동 모드의 상단에는 원본 전체를 보존하므로 작은 PIP가 함께 보일 수 있습니다. 원하는 발표 영역만 보이게 하려면 `slides_region`을 지정합니다. Original Fit은 화면 비율을 유지하고 블러 또는 단색 배경으로 여백을 채웁니다.
+긴 대본은 겹치는 창으로 나눠 분석합니다. 이어진 한국어 발화 조각을 합치고 미완성 문장, 큰 공백, 반복 설명을 걸러냅니다. Qwen은 도입 3초의 흥미와 독립성, 완결성, 정보 전달, 관심도, 맥락, 간결성을 평가합니다. 프로그램은 구간 ID와 근거 문장을 대조한 뒤 문맥 점수가 낮거나 내용이 겹치는 후보를 제외합니다. 규칙 기반 후보는 `method: rules`로 기록됩니다. 적합한 구간이 없으면 대본, 빈 후보 목록, 처리 보고서를 저장합니다.
+
+Face Focus는 OpenCV가 반복 감지한 얼굴 위치를 평활화해 크롭합니다. 얼굴이 오래 사라지거나 추적이 갑자기 바뀌면 Original Fit으로 전환합니다. Presentation은 슬라이드와 PIP를 자막 안전 영역 위에 배치합니다. 자동 모드는 상단에 원본 전체를 보존하므로 작은 PIP가 함께 보일 수 있습니다. 원하는 발표 영역만 보이게 하려면 `slides_region`을 지정합니다. Original Fit은 화면 비율을 유지하고 블러 또는 단색 배경으로 여백을 채웁니다.
 
 SRT와 ASS 시각은 각 클립 시작점을 기준으로 합니다. FFmpeg와 libass가 ASS 자막을 영상에 삽입합니다. SRT에는 표시 텍스트가, ASS에는 스타일과 강조가 포함됩니다. ASS에서 제어 문자로 해석될 수 있는 역슬래시와 중괄호는 전각 글리프로 표시합니다. 음성 인식 오류와 전문용어는 게시 전에 확인하세요.
 
@@ -122,5 +125,7 @@ short_01.ass
 별도 종단 간 실행에서는 공개 한국어 녹음과 화면 공유 강의로 Faster-Whisper, 로컬 Qwen 및 1080×1920 렌더링을 실행했습니다. 실제 얼굴이 있는 공개 영상으로 Face Focus도 검증했습니다. 이 빌드의 검증 환경은 Debian CPU입니다. Windows에서는 PowerShell 설치와 CUDA의 실기 검증이 남아 있습니다. 사용자의 발표·화면 공유·PIP 원본에 대한 편집 품질 검증이 남아 있습니다.
 
 Phase 1.1은 Linux에서 기존 합성 영상 테스트를 재실행하고, CUDA 장치는 감지되지만 cuBLAS를 로드할 수 없는 경우와 추론 도중 CPU로 전환하는 경우를 모의 테스트했습니다. PowerShell 스크립트 구문, 공백·한글이 포함된 경로 전달, Windows x64용 Python 휠 해석을 확인했습니다. Windows의 실제 WinGet 설치, DLL 로드 및 NVIDIA GPU에서의 추론은 실기 확인이 필요합니다.
+
+Phase 2에서는 동일한 FLEURS 한국어 테스트 발화 6개에 Small과 Large-v3 Turbo를 CPU int8로 실행했습니다. 공백과 문장부호를 제외한 문자 오류율은 Small 3.54%, Turbo 2.65%였습니다. 약 92초에 대한 소규모 측정입니다. 별도의 공개 화면 공유 강의에서는 동일 구간의 자막과 MP4를 비교하고 로컬 Qwen 후보 선정과 음량 정규화를 검증했습니다. [FLEURS 한국어 테스트 데이터](https://huggingface.co/datasets/google/fleurs)
 
 장시간 원본에서의 인식 정확도, 촬영 환경에 따른 자동 얼굴 감지, 문맥을 이해하는 제목의 품질은 후속 검증 대상입니다. 이 버전에는 CLI와 폴더 감시를 포함합니다. 계정, 웹 UI, 클라우드 서버, 소셜 자동 게시 및 조회수 분석은 후속 범위입니다.

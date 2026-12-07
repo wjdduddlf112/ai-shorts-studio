@@ -11,7 +11,8 @@ class MediaError(RuntimeError):
     pass
 
 
-def command(args: list[str], cwd: Path | None = None, timeout: float | None = None) -> str:
+def command(args: list[str], cwd: Path | None = None, timeout: float | None = None, *,
+            stderr: bool = False) -> str:
     try:
         result = subprocess.run(args, cwd=cwd, capture_output=True, encoding="utf-8",
                                 errors="replace", timeout=timeout, check=False)
@@ -19,7 +20,7 @@ def command(args: list[str], cwd: Path | None = None, timeout: float | None = No
         raise MediaError(f"{args[0]} is missing from PATH") from exc
     if result.returncode:
         raise MediaError(f"{args[0]} exited {result.returncode}: {result.stderr.strip()[-3500:]}")
-    return result.stdout
+    return result.stderr if stderr else result.stdout
 
 
 def fps_of(value: str) -> float:

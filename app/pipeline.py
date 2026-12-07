@@ -18,13 +18,14 @@ from app.local_llm import Ollama
 from app.media import probe
 from app.renderer import render
 from app.subtitle import font_name, write_subtitles
+from app.subtitle_review import review_subtitles
 from app.transcription import Transcriber, model_identity
 from app.validation import (
     VIDEO_SUFFIXES, digest_file, file_lock, file_snapshot, json_read, json_write, safe_stem,
 )
 
 LOGGER = logging.getLogger(__name__)
-PIPELINE_VERSION = 4
+PIPELINE_VERSION = 5
 
 
 class JobBusy(RuntimeError):
@@ -53,7 +54,8 @@ class Pipeline:
         model = ollama_profile(self.settings, self.hw)
         data["version"] = PIPELINE_VERSION
         data["whisper_resolved"] = model_identity(self.asr.model)
-        data["ollama_available"] = (model if self.settings.highlights.mode != "rules"
+        uses_ollama = self.settings.highlights.mode != "rules" or self.settings.brand.review_with_ollama
+        data["ollama_available"] = (model if uses_ollama
                                     and model in self.hw.ollama_models else None)
         data["logo_hash"] = digest_file(self.settings.brand.logo) if self.settings.brand.logo else None
         return hashlib.sha256(json.dumps(data, sort_keys=True).encode()).hexdigest()[:12]
@@ -80,7 +82,7 @@ class Pipeline:
         digest = digest_file(source)
         if snapshot != file_snapshot(source):
             raise ValueError("Source changed while hashing. Retry after the copy completes.")
-        if self.settings.highlights.mode == "auto":
+        if self.settings.highlights.mode == "auto" or self.settings.brand.review_with_ollama:
             installed = Ollama(self.settings.highlights.ollama_url).installed()
             self.hw = replace(self.hw, ollama_running=installed is not None, ollama_models=installed or [])
         revision = self._revision()
@@ -153,7 +155,9 @@ class Pipeline:
                                    "compute_type": transcript.compute_type, "cache_hit": cached,
                                    "cuda_fallback_reason": transcript.cuda_fallback_reason,
                                    "segment_count": len(transcript.segments)}
-        clips, review = discover(transcript, self.settings, self.hw)
+        reviewed, corrections = review_subtitles(transcript, self.settings, self.hw)
+        report["subtitle_review"] = corrections
+        clips, review = discover(reviewed, self.settings, self.hw)
         report["highlights"] = review | {
             "methods": sorted({clip.method for clip in clips}),
             "reason": None if clips else ("no_speech" if not transcript.segments else "no_qualified_highlights"),
@@ -167,7 +171,8 @@ class Pipeline:
             name = f"short_{index:02}"
             plan = choose(source, info, clip.start, clip.end, self.settings.layout)
             clip.layout = plan.mode
-            count = write_subtitles(transcript, clip, target / name, brand, self.settings.render, family)
+            count = write_subtitles(reviewed, clip, target / name, brand, self.settings.render, family,
+                                    list(self.settings.whisper.glossary))
             metadata = render(source, info, clip, plan, target, name, self.settings)
             report["clips"].append({
                 "title": clip.title, "start": clip.start, "end": clip.end, "duration": clip.end - clip.start,

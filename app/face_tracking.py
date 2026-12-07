@@ -1,4 +1,3 @@
-import logging
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
@@ -6,7 +5,7 @@ from statistics import median
 
 from app.media import Media, MediaError
 
-LOGGER = logging.getLogger(__name__)
+SAMPLE_RATE = 2
 
 
 @dataclass(frozen=True)
@@ -26,10 +25,19 @@ class Scan:
 
     @property
     def stable(self) -> bool:
-        return (self.frame_count > 0 and len(self.observations) >= max(3, self.frame_count * 0.60)
-                and self.crowded_frames < self.frame_count * 0.16
-                and max((b.time - a.time for a, b in zip(self.observations, self.observations[1:])),
-                        default=0) <= 3)
+        faces = self.observations
+        if len(faces) < max(3, self.frame_count * 0.65) or self.crowded_frames >= self.frame_count * 0.12:
+            return False
+        if faces[0].time > 1.5 or (self.frame_count - 1) / SAMPLE_RATE - faces[-1].time > 1.5:
+            return False
+        return all(b.time - a.time <= 2 and consistent(a, b) for a, b in zip(faces, faces[1:]))
+
+
+def consistent(first: Face, last: Face) -> bool:
+    dt = last.time - first.time
+    return (abs(first.x - last.x) <= max(first.width, last.width, 0.06) + 0.11 * dt
+            and abs(first.y - last.y) <= max(first.height, last.height, 0.07) + 0.10 * dt
+            and 0.57 <= first.height / last.height <= 1.75)
 
 
 def scan_faces(source: Path, info: Media, start: float, end: float) -> Scan:
@@ -39,10 +47,9 @@ def scan_faces(source: Path, info: Media, start: float, end: float) -> Scan:
     width, height = info.display_size
     scale = min(1, 512 / max(width, height))
     w, h = max(2, round(width * scale)), max(2, round(height * scale))
-    rate = 2
     cmd = ["ffmpeg", "-v", "error", "-nostdin", "-threads", "2", "-ss", f"{start:.6f}", "-i", str(source),
            "-t", f"{end - start:.6f}", "-map", f"0:{info.video_index}", "-an",
-           "-filter_threads", "1", "-vf", f"fps={rate},scale={w}:{h},format=gray",
+           "-filter_threads", "1", "-vf", f"fps={SAMPLE_RATE},scale={w}:{h},format=gray",
            "-c:v", "rawvideo", "-threads:v", "1", "-f", "rawvideo", "pipe:1"]
     try:
         raw = subprocess.run(cmd, capture_output=True, timeout=120, check=True).stdout
@@ -56,13 +63,16 @@ def scan_faces(source: Path, info: Media, start: float, end: float) -> Scan:
     observations = []
     count = len(raw) // (w * h)
     for index, frame in enumerate(np.frombuffer(raw[:count * w * h], dtype=np.uint8).reshape(-1, h, w)):
-        faces = detector.detectMultiScale(cv2.equalizeHist(frame), scaleFactor=1.12, minNeighbors=5,
-                                          minSize=(22, 22))
+        try:
+            faces = detector.detectMultiScale(cv2.equalizeHist(frame), scaleFactor=1.12, minNeighbors=5,
+                                              minSize=(18, 18))
+        except cv2.error as exc:
+            raise MediaError(f"OpenCV face detection failed: {exc}") from exc
         if len(faces) != 1:
             crowd += int(len(faces) > 1)
             continue
         x, y, fw, fh = faces[0]
-        observations.append(Face(index / rate, (x + fw / 2) / w, (y + fh / 2) / h, fw / w, fh / h))
+        observations.append(Face(index / SAMPLE_RATE, (x + fw / 2) / w, (y + fh / 2) / h, fw / w, fh / h))
     return Scan(observations, count, crowd)
 
 
@@ -76,8 +86,9 @@ def stabilized_points(faces: list[Face]) -> list[tuple[float, float, float]]:
         if output:
             previous_time, previous_x, previous_y = output[-1]
             limit = min(0.14, max(0.018, (face.time - previous_time) * 0.10))
-            x = previous_x + max(-limit, min(limit, (x - previous_x) * 0.48))
-            y = previous_y + max(-limit, min(limit, (y - previous_y) * 0.48))
+            dx, dy = x - previous_x, y - previous_y
+            x = previous_x + (max(-limit, min(limit, dx * 0.48)) if abs(dx) > 0.008 else 0)
+            y = previous_y + (max(-limit, min(limit, dy * 0.48)) if abs(dy) > 0.008 else 0)
         output.append((face.time, x, y))
     # Keep a one-second path. FFmpeg interpolates between these points each frame.
     return output[::2] + ([] if len(output) % 2 else output[-1:])

@@ -1,12 +1,16 @@
+import json
 import math
+import re
 import shutil
 from pathlib import Path
 
-from app.config import Region, Settings
+from app.config import Region, Render, Settings
 from app.hardware import available_threads
 from app.layout import LayoutPlan
 from app.media import Media, MediaError, command, probe
 from app.validation import Highlight
+
+AUDIO_BASE = "aresample=48000:async=1:first_pts=0,aformat=channel_layouts=stereo"
 
 
 def fit(width: int, height: int, background: str) -> str:
@@ -46,11 +50,13 @@ def video_graph(info: Media, plan: LayoutPlan, settings: Settings) -> list[str]:
         graph.append(f"[src]crop={crop_w}:{crop_h}:{x}:{y}:exact=1,scale={out_w}:{out_h}[canvas]")
     elif plan.mode == "presentation" and plan.pip and plan.slides:
         graph.append("[src]split[slides][person]")
-        top = 2 * int(out_h * 0.57 / 2)
+        caption_top = out_h - (brand.margin_bottom + brand.font_size * 2.5 + 16) * out_w / 1080
+        top = 2 * int(min(out_h * settings.layout.slides_share, caption_top - out_h * 0.16) / 2)
+        panel = 2 * int((caption_top - top) / 2)
         graph.extend([
             f"[slides]{crop_region(plan.slides, width, height)},{fit(out_w, top, bg)}[top]",
-            f"[person]{crop_region(plan.pip, width, height)},{fit(out_w, out_h - top, bg)}[bottom]",
-            "[top][bottom]vstack[canvas]",
+            f"[person]{crop_region(plan.pip, width, height)},{fit(out_w, panel, bg)}[bottom]",
+            f"[top][bottom]vstack,pad={out_w}:{out_h}:0:0:0x{bg}[canvas]",
         ])
     elif settings.layout.background == "blur":
         graph.append("[src]split[bg][content]")
@@ -63,6 +69,30 @@ def video_graph(info: Media, plan: LayoutPlan, settings: Settings) -> list[str]:
     else:
         graph.append(f"[src]{fit(out_w, out_h, bg)}[canvas]")
     return graph
+
+
+def audio_filter(inputs: list[str], stream: int, duration: float, conf: Render) -> tuple[str, dict]:
+    base = AUDIO_BASE + ",apad"
+    if not conf.normalize_audio:
+        return base, {"status": "disabled"}
+    target = f"loudnorm=I={conf.integrated_lufs:g}:TP={conf.true_peak_dbtp:g}:LRA=11"
+    tail = f"{base},atrim=duration={duration:.6f},{target}"
+    output = command([*inputs, "-map", f"0:{stream}", "-vn", "-af", tail + ":print_format=json",
+                      "-f", "null", "-"], timeout=120, stderr=True)
+    objects = re.findall(r"\{[^{}]+\}", output)
+    try:
+        stats = json.loads(objects[-1])
+        measured = [float(stats[key]) for key in ("input_i", "input_tp", "input_lra", "input_thresh", "target_offset")]
+    except (IndexError, KeyError, ValueError) as exc:
+        raise MediaError("FFmpeg loudness analysis did not return valid statistics") from exc
+    if not all(math.isfinite(value) for value in measured):
+        return base, {"status": "no_measurable_signal"}
+    values = dict(zip(("measured_I", "measured_TP", "measured_LRA", "measured_thresh", "offset"), measured))
+    options = "".join(f":{key}={value:g}" for key, value in values.items())
+    return tail + options + ":linear=true", {"status": "normalized", "input_lufs": measured[0],
+                                           "input_true_peak_dbtp": measured[1],
+                                           "target_lufs": conf.integrated_lufs,
+                                           "target_true_peak_dbtp": conf.true_peak_dbtp}
 
 
 def verify(path: Path, settings: Settings, duration: float, audio: bool) -> dict:
@@ -91,8 +121,8 @@ def render(source: Path, info: Media, clip: Highlight, plan: LayoutPlan,
     if not math.isfinite(duration) or not 0 <= clip.start < clip.end <= info.duration + 0.02:
         raise MediaError("Clip timestamp is outside the input video")
     threads = conf.threads or min(8, available_threads())
-    args = ["ffmpeg", "-nostdin", "-v", "error", "-y", "-threads", str(threads), "-ss", f"{clip.start:.6f}",
-            "-i", str(source.resolve())]
+    src_input = ["-threads", str(threads), "-ss", f"{clip.start:.6f}", "-i", str(source.resolve())]
+    args = ["ffmpeg", "-nostdin", "-v", "error", "-y", *src_input]
     graph = video_graph(info, plan, settings)
     main = "canvas"
     if brand.logo:
@@ -114,14 +144,19 @@ def render(source: Path, info: Media, clip: Highlight, plan: LayoutPlan,
         font_arg = ":fontsdir=fonts"
     graph.append(f"[{main}]ass={name}.ass{font_arg},setsar=1,format=yuv420p[out]")
     audio_index = info.audio_index
-    audio_args = [] if audio_index is None else [
-        "-map", f"0:{audio_index}", "-af", "aresample=async=1:first_pts=0,apad", "-c:a", "aac",
-        "-ar", "48000", "-ac", "2", "-b:a", "160k",
-    ]
+    audio_args = []
+    normalization = {"status": "no_audio"}
+    if audio_index is not None:
+        af, normalization = audio_filter(["ffmpeg", "-nostdin", "-nostats", "-v", "info", *src_input],
+                                         audio_index, duration, conf)
+        audio_args = ["-map", f"0:{audio_index}", "-af", af, "-c:a", "aac", "-ar", "48000", "-ac", "2",
+                      "-b:a", "160k"]
     args.extend(["-filter_complex_threads", str(min(4, threads)), "-filter_complex", ";".join(graph),
                  "-map", "[out]", *audio_args, "-t", f"{duration:.6f}", "-c:v", "libx264",
                  "-fps_mode", "cfr", "-r", str(conf.fps),
                  "-threads:v", str(threads), "-preset", conf.preset, "-crf", str(conf.crf),
                  "-map_metadata", "-1", "-map_chapters", "-1", "-movflags", "+faststart", name + ".mp4"])
     command(args, cwd=directory)
-    return verify(directory / (name + ".mp4"), settings, duration, audio_index is not None)
+    return verify(directory / (name + ".mp4"), settings, duration, audio_index is not None) | {
+        "audio_normalization": normalization,
+    }

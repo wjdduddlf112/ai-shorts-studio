@@ -28,7 +28,29 @@ class Whisper(ConfigModel):
     device: Literal["auto", "cpu", "cuda"] = "auto"
     cpu_threads: int = Field(0, ge=0, le=64)
     beam_size: int = Field(5, ge=1, le=10)
-    vad_min_silence_ms: int = Field(550, ge=100, le=5000)
+    vad_min_silence_ms: int = Field(480, ge=100, le=5000)
+    vad_threshold: float = Field(0.45, ge=0.1, le=0.9)
+    vad_speech_pad_ms: int = Field(400, ge=0, le=2000)
+    condition_on_previous_text: bool = False
+    glossary: dict[str, list[str]] = Field(default_factory=dict, max_length=48)
+
+    @field_validator("glossary")
+    @classmethod
+    def validate_glossary(cls, terms: dict[str, list[str]]) -> dict[str, list[str]]:
+        normalized = {}
+        seen = {}
+        for term, aliases in terms.items():
+            if len(aliases) > 8 or any(len(value) > 64 or not value.strip() or "\n" in value or "\r" in value
+                                      for value in (term, *aliases)):
+                raise ValueError("Glossary terms must be single-line phrases of 1–64 characters with at most 8 aliases")
+            key = " ".join(term.split())
+            values = list(dict.fromkeys(" ".join(alias.split()) for alias in aliases))
+            for value in (key, *values):
+                owner = seen.setdefault(value.casefold(), key)
+                if owner != key:
+                    raise ValueError("Glossary terms and aliases must not map to multiple spellings")
+            normalized[key] = [value for value in values if value != key]
+        return normalized
 
 
 class Highlights(ConfigModel):
@@ -78,6 +100,7 @@ class Layout(ConfigModel):
     background: Literal["blur", "solid"] = "blur"
     pip_region: Region | None = None
     slides_region: Region | None = None
+    slides_share: float = Field(0.52, ge=0.35, le=0.65)
 
 
 class Render(ConfigModel):
@@ -87,6 +110,9 @@ class Render(ConfigModel):
     crf: int = Field(20, ge=14, le=35)
     preset: Literal["ultrafast", "superfast", "veryfast", "faster", "fast", "medium", "slow"] = "veryfast"
     threads: int = Field(0, ge=0, le=64)
+    normalize_audio: bool = True
+    integrated_lufs: float = Field(-16, ge=-30, le=-10)
+    true_peak_dbtp: float = Field(-1.5, ge=-6, le=-1)
 
     @model_validator(mode="after")
     def vertical(self):
@@ -115,6 +141,7 @@ class Brand(ConfigModel):
     margin_right: int = Field(172, ge=32, le=350)
     margin_bottom: int = Field(380, ge=120, le=650)
     max_line_cells: int = Field(24, ge=10, le=48)
+    review_with_ollama: bool = False
     keywords: list[str] = Field(default_factory=list)
     show_title: bool = False
     title_size: int = Field(46, ge=20, le=90)

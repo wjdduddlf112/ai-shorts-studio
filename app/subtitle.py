@@ -107,35 +107,47 @@ def split_long(token: Token, cap: int):
         yield Token(token.start + duration * offset / count, token.end, leading + piece)
 
 
+def caption_lines(tokens: list[Token], cap: int) -> tuple[str, ...] | None:
+    text = "".join(token.text for token in tokens).strip()
+    if cells(text) <= cap:
+        return (text,)
+    splits = []
+    for index in range(1, len(tokens)):
+        head = "".join(token.text for token in tokens[:index]).strip()
+        tail = "".join(token.text for token in tokens[index:]).strip()
+        left, right = cells(head), cells(tail)
+        if 0 < left <= cap and 0 < right <= cap:
+            break_penalty = 8 if not tokens[index].text[:1].isspace() else 0
+            splits.append((abs(left - right) + break_penalty, head, tail))
+    if splits:
+        _, head, tail = min(splits)
+        return head, tail
+    return None
+
+
 def cues_for(transcript: Transcript, clip: Highlight, cap: int) -> list[Cue]:
     pending = [part for token in tokens_for(transcript, clip) for part in split_long(token, cap)]
     cues = []
-    lines: list[str] = []
-    start = end = 0.0
+    group: list[Token] = []
+    lines = ()
+    duration = clip.end - clip.start
     for token in pending:
-        text = token.text.strip()
-        if not text:
+        if not token.text.strip():
             continue
-        joined = lines[-1] + token.text if lines else text
-        breaks_line = cells(joined) > cap
-        split = lines and (
-            token.end - start > 4.2 or token.start - end > 0.65
-            or (breaks_line and len(lines) >= 2)
-            or (len(lines[-1]) > 7 and end - start > 1.35 and lines[-1][-1:] in ".?!。？！")
-        )
-        if split:
-            cues.append(Cue(start, min(max(end + 0.10, start + 0.40), token.start), tuple(lines)))
-            lines = []
-        if not lines:
-            start = token.start
-            lines.append(text)
-        elif breaks_line:
-            lines.append(text)
-        else:
-            lines[-1] = joined
-        end = token.end
-    if lines:
-        cues.append(Cue(start, min(max(end + 0.1, start + 0.40), clip.end - clip.start), tuple(lines)))
+        packed = caption_lines([*group, token], cap)
+        if group:
+            elapsed = group[-1].end - group[0].start
+            if (packed is None or token.end - group[0].start > 4.2 or token.start - group[-1].end > 0.60
+                    or (elapsed >= 1.20 and lines[-1].rstrip()[-1:] in ".?!。？！")):
+                end = min(max(group[-1].end + 0.14, group[0].start + 0.55), token.start)
+                cues.append(Cue(group[0].start, end, lines))
+                group = []
+                packed = (token.text.strip(),)
+        group.append(token)
+        lines = packed or (token.text.strip(),)
+    if group:
+        end = min(max(group[-1].end + 0.14, group[0].start + 0.55), duration)
+        cues.append(Cue(group[0].start, end, lines))
     return [cue for cue in cues if cue.end - cue.start >= 0.02]
 
 
@@ -172,10 +184,10 @@ def accented(value: str, selected: list[str], brand: Brand) -> str:
 
 
 def write_subtitles(transcript: Transcript, clip: Highlight, stem: Path, brand: Brand,
-                    render: Render, family: str) -> int:
+                    render: Render, family: str, glossary: list[str] | None = None) -> int:
     ratio = render.width / 1080
     cap = min(brand.max_line_cells, int((1080 - brand.margin_left - brand.margin_right)
-                                      / (brand.font_size * 0.60)))
+                                      / (brand.font_size * 0.55)))
     cues = cues_for(transcript, clip, max(10, cap))
     with stem.with_suffix(".srt").open("w", encoding="utf-8-sig", newline="\n") as file:
         for index, cue in enumerate(cues, 1):
@@ -201,13 +213,14 @@ def write_subtitles(transcript: Transcript, clip: Highlight, stem: Path, brand: 
             parts = list(split_long(Token(0, 1, clip.title), title_cap))[:2]
             title = r"\N".join(ass_text(part.text.strip()) for part in parts)
             file.write(f"Dialogue: 0,0:00:00.00,{clock(min(3, clip.end - clip.start), True)},Title,,0,0,0,,{title}\n")
-        emphasis = brand.keywords or [tag.lstrip("#") for tag in clip.hashtags]
+        emphasis = brand.keywords or [*(glossary or []), *(tag.lstrip("#") for tag in clip.hashtags)]
         for cue in cues:
             parts = []
+            used_accent = False
             for line in cue.lines:
-                marked = accented(line, emphasis, brand)
-                if marked == ass_text(line) and not brand.keywords:
-                    marked = accented(line, keywords(line), brand)
+                raw = ass_text(line)
+                marked = raw if used_accent else accented(line, emphasis or keywords(line), brand)
+                used_accent |= marked != raw
                 parts.append(marked)
             value = r"\N".join(parts)
             file.write(f"Dialogue: 0,{clock(cue.start, True)},{clock(cue.end, True)},Caption,,0,0,0,,{value}\n")

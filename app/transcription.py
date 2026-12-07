@@ -10,7 +10,9 @@ from app.media import Media, extract_audio
 from app.validation import Segment, Transcript, Word, digest_file, json_read, json_write, number
 
 LOGGER = logging.getLogger(__name__)
-CACHE_VERSION = 1
+CACHE_VERSION = 2
+LEGACY_OPTIONS = {"vad_threshold": 0.5, "vad_speech_pad_ms": 400,
+                  "condition_on_previous_text": True, "glossary": []}
 
 
 def prepare_model(model: str, directory: Path) -> str:
@@ -66,7 +68,13 @@ class Transcriber:
         conf = self.settings.whisper
         stream, info = self.engine.transcribe(
             str(wav), language=conf.language, beam_size=conf.beam_size, word_timestamps=True,
-            vad_filter=True, vad_parameters={"min_silence_duration_ms": conf.vad_min_silence_ms},
+            condition_on_previous_text=conf.condition_on_previous_text,
+            hotwords=", ".join(conf.glossary) or None,
+            vad_filter=True, vad_parameters={
+                "threshold": conf.vad_threshold,
+                "min_silence_duration_ms": conf.vad_min_silence_ms,
+                "speech_pad_ms": conf.vad_speech_pad_ms,
+            },
         )
         segments = []
         for raw in stream:
@@ -88,9 +96,17 @@ class Transcriber:
                           segments=segments)
 
     def get(self, source: Path, info: Media, source_hash: str) -> tuple[Transcript, bool]:
+        options = self.settings.whisper.model_dump(mode="json", exclude={"device", "cpu_threads"})
+        # Aliases affect subtitle review only. Reuse v1 caches when the inference options are equivalent.
+        options["glossary"] = list(options["glossary"])
+        if all(options[name] == value for name, value in LEGACY_OPTIONS.items()):
+            key_options = {name: value for name, value in options.items() if name not in LEGACY_OPTIONS}
+            version = 1
+        else:
+            key_options = options
+            version = CACHE_VERSION
         key = {
-            "version": CACHE_VERSION, "model": model_identity(self.model),
-            "whisper": self.settings.whisper.model_dump(mode="json", exclude={"device", "cpu_threads"}),
+            "version": version, "model": model_identity(self.model), "whisper": key_options,
             "audio_stream": info.audio_index,
         }
         revision = hashlib.sha256(json.dumps(key, sort_keys=True).encode()).hexdigest()[:24]

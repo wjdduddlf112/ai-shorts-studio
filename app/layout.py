@@ -31,17 +31,19 @@ def presentation_region(scan: Scan) -> Region | None:
         return None
     if any(abs(f.x - x) > 0.07 or abs(f.y - y) > 0.09 for f in faces):
         return None
-    left, right = max(0, x - 1.65 * w), min(1, x + 1.65 * w)
-    top, bottom = max(0, y - 0.95 * h), min(1, y + 1.5 * h)
+    left = max(0, min(f.x - 1.35 * f.width for f in faces))
+    right = min(1, max(f.x + 1.35 * f.width for f in faces))
+    top = max(0, min(f.y - f.height for f in faces))
+    bottom = min(1, max(f.y + 1.5 * f.height for f in faces))
     horizontal = left if x > 0.5 else 1 - right
     vertical = top if y > 0.5 else 1 - bottom
-    if max(horizontal, vertical) < 0.76:
+    if max(horizontal, vertical) < 0.76 or (right - left) * (bottom - top) > 0.14:
         return None
     return Region(x=left, y=top, width=right - left, height=bottom - top)
 
 
 def choose(source: Path, info: Media, start: float, end: float, settings: Layout) -> LayoutPlan:
-    fit = LayoutPlan("original_fit", "No stable foreground region")
+    fit = LayoutPlan("original_fit", "No stable foreground region for the entire clip")
     if settings.mode == "original_fit":
         return LayoutPlan("original_fit", "Configured layout")
     if settings.mode in ("auto", "presentation") and settings.pip_region:
