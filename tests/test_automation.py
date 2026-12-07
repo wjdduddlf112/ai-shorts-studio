@@ -17,8 +17,8 @@ from app.config import AutoEdit
 from app.layout import LayoutPlan
 from app.media import command, probe
 from app.renderer import render
-from app.subtitle import Cue, font_name, write_cues
-from app.timeline import editing_plan
+from app.subtitle import Cue, cues_from_tokens, font_name, tokens_for, write_cues
+from app.timeline import Span, Timeline, editing_plan
 from app.validation import Highlight, Segment
 from app.youtube_auth import GoogleAccount, Reply, Vault, YouTubeError, authorize
 from app.youtube_download import download, video_id
@@ -85,6 +85,16 @@ def test_cut_only_exact_adjacent_complete_repeat(tmp_path, korean_transcript):
                         AutoEdit(speed=1, intensity="balanced"))
     assert len(plan.spans) == 2 and plan.duration < 9.1
     assert len(plan.captions([Cue(4.2, 8.2, (text,))])) == 0
+
+
+def test_caption_tokens_keep_the_space_between_retimed_sentences(korean_transcript):
+    segments = [Segment(start=a, end=b, text=text, words=[], avg_logprob=-0.1, no_speech_prob=0)
+                for a, b, text in [(0, 0.8, "맞습니다."), (1.2, 2, "다음입니다.")]]
+    transcript = korean_transcript.model_copy(update={"segments": segments})
+    clip = Highlight(start=0, end=2, title="테스트", summary="", reason="", score=75, method="rules")
+    timeline = Timeline((Span(0, 0.82), Span(1.18, 2)), speed=1.25)
+    cues = cues_from_tokens(timeline.tokens(tokens_for(transcript, clip)), 28, timeline.duration)
+    assert cues[0].lines == ("맞습니다. 다음입니다.",)
 
 
 def test_youtube_download_validates_rights_and_resolves_single_url(tmp_path, monkeypatch):

@@ -70,10 +70,13 @@ def tokens_for(transcript: Transcript, clip: Highlight):
             continue
         words_text = " ".join("".join(w.text for w in segment.words).split())
         if segment.words and words_text == " ".join(segment.text.split()):
+            first = True
             for word in segment.words:
                 a, b = max(word.start, start), min(word.end, end)
                 if b > a:
-                    yield Token(a - clip.start, b - clip.start, word.text)
+                    text = " " + word.text.lstrip() if first else word.text
+                    yield Token(a - clip.start, b - clip.start, text)
+                    first = False
         else:
             # Real Whisper normally supplies word timings. Avoid assigning unobserved
             # word timings to a partial segment if they are absent or disagree.
@@ -83,7 +86,7 @@ def tokens_for(transcript: Transcript, clip: Highlight):
             for index, part in enumerate(pieces):
                 a = start + (end - start) * index / len(pieces)
                 b = start + (end - start) * (index + 1) / len(pieces)
-                yield Token(a - clip.start, b - clip.start, part)
+                yield Token(a - clip.start, b - clip.start, " " + part if index == 0 else part)
 
 
 def split_long(token: Token, cap: int):

@@ -23,13 +23,21 @@ jobs:
         with:
           python-version: '3.11'
           architecture: x64
-      - name: Install FFmpeg and Python dependencies
+      - name: Prepare pinned FFmpeg
         run: |
-          if (-not (Get-Command ffmpeg -ErrorAction SilentlyContinue)) {
-            choco install ffmpeg --yes --no-progress
-            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $archive = Join-Path $env:RUNNER_TEMP 'ffmpeg-8.0.1.zip'
+          $uri = 'https://github.com/GyanD/codexffmpeg/releases/download/8.0.1/ffmpeg-8.0.1-essentials_build.zip'
+          Invoke-WebRequest -Uri $uri -OutFile $archive -MaximumRetryCount 3 -RetryIntervalSec 4
+          $expected = 'e2aaeaa0fdbc397d4794828086424d4aaa2102cef1fb6874f6ffd29c0b88b673'
+          if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ne $expected) { throw 'Invalid FFmpeg archive checksum.' }
+          Expand-Archive -LiteralPath $archive -DestinationPath $env:RUNNER_TEMP
+          $bin = Join-Path $env:RUNNER_TEMP 'ffmpeg-8.0.1-essentials_build\bin'
+          if (-not (Test-Path (Join-Path $bin 'ffmpeg.exe')) -or -not (Test-Path (Join-Path $bin 'ffprobe.exe'))) {
+            throw 'The FFmpeg archive did not contain both required tools.'
           }
-          python -m pip install --only-binary=:all: -r requirements.txt -r requirements-desktop.txt
+          Add-Content -LiteralPath $env:GITHUB_PATH -Value $bin
+      - name: Install Python dependencies
+        run: python -m pip install --only-binary=:all: -r requirements.txt -r requirements-desktop.txt
       - name: Run regression tests
         env:
           QT_QPA_PLATFORM: offscreen
