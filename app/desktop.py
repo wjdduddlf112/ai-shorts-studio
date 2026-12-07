@@ -8,7 +8,7 @@ import time
 from pathlib import Path
 
 from PySide6.QtCore import QCoreApplication, QEvent, QSettings, QThread, QTimer, Qt, QUrl, Signal
-from PySide6.QtGui import QDesktopServices, QFont, QFontDatabase
+from PySide6.QtGui import QDesktopServices, QFont, QFontDatabase, QFontMetrics
 from PySide6.QtWidgets import (
     QApplication, QComboBox, QFileDialog, QFrame, QHBoxLayout, QListWidget, QListWidgetItem, QMainWindow,
     QMessageBox, QProgressBar, QSplitter, QVBoxLayout, QWidget,
@@ -561,6 +561,9 @@ def main(argv=None) -> int:
             sys.stdout = sys.stderr
         logging.basicConfig(filename=log_path, encoding="utf-8", level=logging.INFO,
                             format="%(asctime)s %(levelname)s %(message)s")
+        if args.smoke_screenshot and not QFontMetrics(app.font()).inFont("한"):
+            LOGGER.error("The desktop font cannot display Korean on %s", app.platformName())
+            return 2
         store = QSettings("AI Shorts Studio", "Studio")
         try:
             settings = apply_preferences(settings, json.loads(store.value("preferences", "{}")))

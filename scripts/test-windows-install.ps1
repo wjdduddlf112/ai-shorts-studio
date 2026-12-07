@@ -54,6 +54,8 @@ try {
     $screenshot = Join-Path $proof 'gui-windows.png'
     & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $target 'scripts\desktop.ps1') -SmokeScreenshot $screenshot
     if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $screenshot -PathType Leaf)) {
+        $desktopLog = Join-Path $target 'logs\desktop.log'
+        if (Test-Path -LiteralPath $desktopLog) { Get-Content -LiteralPath $desktopLog -Tail 30 }
         throw "Installed desktop launch or video preview failed with exit $LASTEXITCODE."
     }
 }

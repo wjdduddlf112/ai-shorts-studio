@@ -44,7 +44,7 @@ jobs:
           ./scripts/build-windows.ps1
       - name: Exercise the installed desktop and collect proof
         env:
-          QT_QPA_PLATFORM: offscreen
+          QT_QPA_PLATFORM: windows
           PYTHONUTF8: '1'
         run: ./scripts/test-windows-install.ps1
       - uses: actions/upload-artifact@v4
