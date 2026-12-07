@@ -50,15 +50,15 @@ jobs:
           cat > release-notes.md <<EOF
           ## Windows 설치
 
-          1. \`$installer\`를 내려받아 실행합니다. EXE는 코드 서명 없이 제공됩니다. 다운로드 무결성은 함께 제공하는 SHA-256 파일로 확인할 수 있습니다.
+          1. \`$installer\`를 내려받아 실행합니다. 기존 설치를 업데이트할 때는 앱을 닫고 같은 폴더에 설치합니다. EXE는 코드 서명 없이 제공되며, SHA-256으로 파일을 확인할 수 있습니다.
           2. 시작 메뉴에서 **AI Shorts Studio**를 실행합니다. 첫 실행에 인터넷이 필요합니다. Windows App Installer의 \`winget\`이 필요한 도구를 설치하고, 로컬 Whisper·Ollama 모델을 하드웨어에 맞게 준비합니다.
           3. 설치와 실행에 문제가 생기면 시작 메뉴의 **AI Shorts Studio Diagnose**와 **AI Shorts Studio Repair**를 사용합니다. 로그는 설치 폴더의 \`logs/windows-bootstrap.log\`에 기록됩니다.
 
           ## 검증 및 샘플
 
-          - Windows Server 2022 x64에서 기존 테스트 36개, 공백·한글 경로 설치, 가상환경 복구, 진단, 쇼츠 렌더링, GUI 미리보기 및 결과를 보존하는 제거를 확인했습니다.
-          - \`gui-windows.png\`는 설치된 Windows GUI 화면입니다. \`test-short.mp4\`와 \`test-short.srt\`는 합성 영상, 테스트 톤, 가상 한국어 대본으로 생성했습니다.
-          - Windows 10/11 사용자 PC에서 WinGet으로 외부 도구를 새로 설치하는 흐름, Ollama·AI 모델 신규 다운로드 및 NVIDIA CUDA 실기 추론은 후속 검증 대상입니다.
+          - Windows Server 2022 x64에서 기존 테스트 36개와 편집·YouTube 추가 테스트, 한글 경로의 v0.4.0 업데이트, 기존 환경·데이터 보존, 복구·진단과 GUI 미리보기를 확인했습니다.
+          - \`gui-windows.png\`는 설치된 Windows GUI 화면입니다. \`test-short.mp4\`와 \`test-short.srt\`는 합성 영상, 테스트 톤, 가상 한국어 대본에 무음 정리와 1.25배속을 적용한 결과입니다.
+          - YouTube OAuth·예약·업로드 재개와 중복 방지는 모의 환경으로 확인했습니다. 실제 Google 채널을 연결한 게시, 소비자용 Windows 10/11의 외부 도구 최초 설치 및 NVIDIA CUDA 추론은 실기 검증이 필요합니다.
 
           [Windows 빌드와 테스트 기록](https://github.com/$GH_REPO/actions/runs/$BUILD_RUN)
           EOF

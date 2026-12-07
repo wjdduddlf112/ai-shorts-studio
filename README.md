@@ -4,7 +4,7 @@
 
 ## Windows 데스크톱
 
-1. [GitHub Releases](https://github.com/wjdduddlf112/ai-shorts-studio/releases/latest)에서 `AI-Shorts-Studio-0.4.0-win-x64.exe`를 내려받아 실행합니다. 설치 프로그램은 사용자 계정의 `%LOCALAPPDATA%\Programs\AI Shorts Studio`에 설치합니다. 배포 EXE는 코드 서명 없이 제공되며, 릴리스에 있는 SHA-256 파일로 다운로드 무결성을 확인할 수 있습니다.
+1. GitHub Releases에서 `AI-Shorts-Studio-0.5.0-win-x64.exe`를 내려받아 실행합니다. 설치 프로그램은 사용자 계정의 `%LOCALAPPDATA%\Programs\AI Shorts Studio`에 설치합니다. 기존 설치를 업데이트할 때는 앱을 닫고 같은 폴더에 설치하세요. 설정, 입력·출력 영상, 모델, 캐시를 보존합니다. 배포 EXE는 코드 서명 없이 제공되며, 함께 제공되는 SHA-256으로 확인할 수 있습니다. [GitHub Releases](https://github.com/wjdduddlf112/ai-shorts-studio/releases/latest)
 2. 완료 화면이나 시작 메뉴에서 **AI Shorts Studio**를 실행합니다. 첫 실행은 Windows App Installer의 `winget`으로 필요한 Python·FFmpeg·Ollama를 설치하고, 메모리와 CUDA 상태에 맞는 Whisper·Ollama 모델을 준비합니다. 처음에는 인터넷 연결과 모델을 내려받을 디스크 공간이 필요합니다. 호환 CUDA를 쓸 수 없으면 Whisper는 CPU로 동작합니다.
 3. 시작 메뉴의 **AI Shorts Studio Diagnose**로 도구·GPU 상태를 확인하고, **AI Shorts Studio Repair**로 설치를 복구할 수 있습니다. 복구 작업은 입력 영상, 생성된 쇼츠, 캐시와 모델을 보존합니다. 설치·복구 로그는 설치 폴더의 `logs/windows-bootstrap.log`에 기록됩니다.
 
@@ -16,10 +16,18 @@ powershell -ExecutionPolicy Bypass -File scripts/setup.ps1 -Desktop
 
 - 영상이나 폴더를 드래그 앤 드롭하거나 선택한 뒤 **AI 분석 시작**을 누릅니다. **자동 처리**를 켜면 설정된 `input` 폴더를 감시합니다.
 - **생성된 쇼츠**에서 영상을 골라 재생합니다. 제목, 원본 기준 시작·종료 시각, 자막, 화면 구성을 수정하고 **선택 쇼츠 재렌더링**을 누릅니다. 편집본은 해당 작업의 `edits/`에 새 버전으로 저장됩니다.
+- **편집 강도**로 무음과 인접한 완전 반복 발언의 자동 정리를 조절합니다. **속도**에서 자동 추천 또는 1.00~1.50배속을 선택합니다. 도입부 확대와 자막 강조도 선택할 수 있습니다. 편집 표는 원본 시간, MP4·SRT·ASS는 출력 시간을 표시합니다. 미리보기 위에 하이라이트 선정 방식과 적용·추천 속도가 표시됩니다.
 - 범위를 늘렸다면 **구간 자막 불러오기**로 원본 대본에서 새 범위의 자막을 채울 수 있습니다. 이 동작은 편집 표의 자막을 교체합니다.
 - **설정**에서 Whisper·Ollama 모델, 연산 장치, 자막 글꼴·색·여백을 바꿀 수 있습니다. 설정은 GUI에 저장됩니다. 실행 오류는 `logs/desktop.log`에서 확인하세요.
 
 직접 실행하려면 `.\.venv\Scripts\python.exe -m app.desktop`를 사용하세요. GUI 의존성은 `-Desktop`을 지정할 때만 설치됩니다.
+
+### YouTube 다운로드와 게시
+
+- **YouTube URL 추가**에 동영상 한 개의 주소를 붙여 넣고 소유권 또는 다운로드·편집 권한을 확인합니다. 다운로드가 끝나면 `input/youtube/`의 MP4에 기존 분석이 이어집니다. 재생 목록과 진행 중인 라이브는 처리 대상에서 제외됩니다.
+- Google Cloud 프로젝트에서 **YouTube Data API v3**를 사용 설정하고, Google Auth Platform에서 **데스크톱 앱** 유형의 OAuth 클라이언트를 만듭니다. 테스트 상태라면 연결할 계정을 테스트 사용자로 추가하세요. **YouTube 채널 → OAuth JSON 파일로 채널 연결**에서 해당 파일을 선택하고 브라우저에서 본인 채널을 승인합니다. Windows는 사용자별 DPAPI로 연결 정보와 업로드 기록을 보호합니다. 원본 OAuth JSON은 저장소 밖에 보관하세요. [Google 데스크톱 OAuth 안내](https://developers.google.com/identity/protocols/oauth2/native-app)
+- **선택 쇼츠 게시**에서 로컬 모델이 작성한 제목·설명·해시태그를 검토하고, 시청 대상과 비공개·일부 공개·공개 범위를 선택합니다. 예약 시에는 현재 PC의 현지 시각을 입력합니다. **YouTube 채널**에서 게시 이력과 연결 해제를 확인할 수 있습니다. 중단된 업로드는 같은 쇼츠를 선택해 이어서 시도할 수 있습니다. 마지막 요청의 결과가 불확실하면 YouTube Studio에서 게시 여부를 확인하세요.
+- 자동 업로드는 기본값이 꺼짐입니다. **YouTube 채널**에서 직접 활성화하면 새로 생성된 쇼츠에만 적용됩니다. YouTube의 API 할당량과 프로젝트 공개 심사 상태에 따라 공개 설정 또는 예약 게시가 제한될 수 있습니다. [YouTube 업로드 API](https://developers.google.com/youtube/v3/docs/videos/insert)
 
 ## Windows 설치
 

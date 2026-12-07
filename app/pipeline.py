@@ -18,7 +18,7 @@ from app.layout import choose
 from app.local_llm import Ollama
 from app.media import probe
 from app.renderer import render
-from app.subtitle import cues_for, font_name, line_capacity, write_cues
+from app.subtitle import cues_for, cues_from_tokens, font_name, line_capacity, tokens_for, write_cues
 from app.subtitle_review import review_subtitles
 from app.transcription import Transcriber, model_identity
 from app.timeline import editing_plan
@@ -191,8 +191,10 @@ class Pipeline:
             plan = choose(source, info, clip.start, clip.end, self.settings.layout)
             clip.layout = plan.mode
             timeline = editing_plan(source, info, clip, transcript, self.settings.edit)
-            source_cues = cues_for(reviewed, clip, line_capacity(brand))
-            count = write_cues(timeline.captions(source_cues), clip, target / name, brand, self.settings.render,
+            capacity = line_capacity(brand)
+            source_cues = cues_for(reviewed, clip, capacity)
+            captions = cues_from_tokens(timeline.tokens(tokens_for(reviewed, clip)), capacity, timeline.duration)
+            count = write_cues(captions, clip, target / name, brand, self.settings.render,
                                family, list(self.settings.whisper.glossary), emphasis=self.settings.edit.emphasis,
                                duration=timeline.duration)
             json_write(target / f"{name}.source.json", {

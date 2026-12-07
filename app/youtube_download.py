@@ -61,7 +61,9 @@ def download(url: str, input_folder: Path, rights_confirmed: bool, progress) -> 
                 total = event.get("total_bytes") or event.get("total_bytes_estimate")
                 if event["status"] == "downloading" and total:
                     progress(min(90, 5 + int(85 * event["downloaded_bytes"] / total)), "download")
-                elif event["status"] == "finished":
+
+            def postprocess(event):
+                if event["status"] == "started":
                     progress(91, "download_merge")
 
             executable = Path(sys.executable).with_name("deno.exe" if os.name == "nt" else "deno")
@@ -76,6 +78,7 @@ def download(url: str, input_folder: Path, rights_confirmed: bool, progress) -> 
                 "format": "bv*[ext=mp4][height<=1080]+ba[ext=m4a]/b[ext=mp4][height<=1080]",
                 "merge_output_format": "mp4", "outtmpl": str(stage.with_suffix(".%(ext)s")),
                 "progress_hooks": [received], "socket_timeout": 25, "retries": 3, "fragment_retries": 3,
+                "postprocessor_hooks": [postprocess],
                 "js_runtimes": {"deno": {"path": runtime} if runtime else {}},
                 "match_filter": match,
             }

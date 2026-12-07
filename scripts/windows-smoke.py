@@ -17,10 +17,13 @@ def main(destination: Path) -> None:
     settings.layout.mode = "original_fit"
     settings.render.width, settings.render.height = 540, 960
     settings.render.preset = "ultrafast"
+    settings.edit.speed = 1.25
+    settings.edit.zoom = True
     source = settings.paths.input / "Windows-smoke.mp4"
+    pauses = "+".join(f"between(t,{5.22 + i * 6},{6.48 + i * 6})" for i in range(4))
     command(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=size=640x360:rate=30",
              "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000", "-t", "34", "-c:v", "libx264",
-             "-preset", "ultrafast", "-c:a", "aac", str(source)], timeout=120)
+             "-preset", "ultrafast", "-af", f"volume=0:enable='{pauses}'", "-c:a", "aac", str(source)], timeout=120)
 
     lines = [
         "작은 습관이 중요한 이유는 반복하기 쉽기 때문입니다.",
@@ -45,6 +48,9 @@ def main(destination: Path) -> None:
     report = pipeline.run(source)
     if report["status"] != "completed":
         raise RuntimeError(f"Installed pipeline returned {report['status']}: {report['error']}")
+    timeline = report["clips"][0]["timeline"]
+    if timeline["speed"] != 1.25 or len(timeline["spans"]) < 2:
+        raise RuntimeError("The installed engine did not apply speed and silence cuts")
     job = Path(report["output"])
     media = probe(job / "short_01.mp4")
     if (media.width, media.height, media.codec) != (540, 960, "h264") or not media.audio_streams:

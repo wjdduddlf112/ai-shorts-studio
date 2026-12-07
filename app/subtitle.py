@@ -126,11 +126,14 @@ def caption_lines(tokens: list[Token], cap: int) -> tuple[str, ...] | None:
 
 
 def cues_for(transcript: Transcript, clip: Highlight, cap: int) -> list[Cue]:
-    pending = [part for token in tokens_for(transcript, clip) for part in split_long(token, cap)]
+    return cues_from_tokens(tokens_for(transcript, clip), cap, clip.end - clip.start)
+
+
+def cues_from_tokens(tokens, cap: int, duration: float) -> list[Cue]:
+    pending = (part for token in tokens for part in split_long(token, cap))
     cues = []
     group: list[Token] = []
     lines = ()
-    duration = clip.end - clip.start
     for token in pending:
         if not token.text.strip():
             continue

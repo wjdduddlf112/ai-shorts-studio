@@ -8,7 +8,7 @@ from subprocess import TimeoutExpired
 from app.config import AutoEdit
 from app.highlight import TOKENS, closed_sentence, speech_units
 from app.media import Media, MediaError, command
-from app.subtitle import Cue
+from app.subtitle import Cue, Token
 from app.validation import Highlight, Transcript
 
 LOGGER = logging.getLogger(__name__)
@@ -36,18 +36,27 @@ class Timeline:
     def transforms_time(self) -> bool:
         return len(self.spans) > 1 or self.speed != 1
 
-    def captions(self, cues: list[Cue]) -> list[Cue]:
-        rendered = []
+    def intersections(self, start: float, end: float):
         offset = 0.0
         for span in self.spans:
-            for cue in cues:
-                start = max(span.start, cue.start)
-                end = min(span.end, cue.end)
-                if (end - start) / self.speed >= 0.02:
-                    rendered.append(replace(cue, start=offset + (start - span.start) / self.speed,
-                                            end=offset + (end - span.start) / self.speed))
+            a, b = max(span.start, start), min(span.end, end)
+            if b > a:
+                yield offset + (a - span.start) / self.speed, offset + (b - span.start) / self.speed
             offset += (span.end - span.start) / self.speed
+
+    def captions(self, cues: list[Cue]) -> list[Cue]:
+        rendered = []
+        for cue in cues:
+            fragments = list(self.intersections(cue.start, cue.end))
+            if fragments and fragments[-1][1] - fragments[0][0] >= 0.02:
+                rendered.append(replace(cue, start=fragments[0][0], end=fragments[-1][1]))
         return rendered
+
+    def tokens(self, tokens):
+        for token in tokens:
+            a, b = max(self.intersections(token.start, token.end), key=lambda pair: pair[1] - pair[0], default=(0, 0))
+            if 0 < b - a and (b - a) * self.speed >= 0.6 * (token.end - token.start):
+                yield Token(a, b, token.text)
 
     def data(self) -> dict:
         return asdict(self) | {"duration": self.duration}

@@ -22,9 +22,11 @@ from PySide6.QtWidgets import QApplication, QWidget
 from app import desktop
 from app.config import Region
 from app.desktop_widgets import SettingsDialog, apply_preferences
+from app.desktop_youtube import DownloadDialog, PublishDialog
 from app.editing import Edit, Caption, edited_cues
 from app.media import command, probe
 from app.validation import digest_file, json_read, json_write
+from app.youtube_publish import Metadata
 
 
 @pytest.fixture(scope="session")
@@ -277,3 +279,27 @@ def test_edited_caption_keeps_words_when_reflowing():
     assert len(cues) > 1 and all(len(cue.lines) <= 2 for cue in cues)
     assert "".join("".join(cue.lines).replace(" ", "") for cue in cues) == data.captions[0].text.replace(" ", "")
     assert cues[0].start == 0 and cues[-1].end == 4
+
+
+def test_youtube_dialogs_require_consent_and_audience(window):
+    assert window.posting.get("enabled") is not True
+    download = DownloadDialog(window)
+    publish = PublishDialog(Metadata(title="검증용 쇼츠"), "검증 초안", {"title": "검증 채널"}, window)
+    try:
+        download.url.setText("https://youtu.be/abC_123-aBC")
+        download.accept()
+        assert not download.result()
+        download.confirm.setChecked(True)
+        download.accept()
+        assert download.result()
+        publish.privacy.setCurrentIndex(publish.privacy.findData("public"))
+        publish.schedule.setChecked(True)
+        assert not publish.privacy.isEnabled() and publish.privacy.currentData() == "private"
+        publish.accept()
+        assert publish.result_post is None
+        publish.audience.setCurrentIndex(publish.audience.findData(False))
+        publish.accept()
+        assert publish.result_post.made_for_kids is False and publish.result_post.publish_at is not None
+    finally:
+        download.deleteLater()
+        publish.deleteLater()

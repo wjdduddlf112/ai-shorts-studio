@@ -4,6 +4,7 @@ import json
 import os
 import subprocess
 import threading
+from array import array
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.error import HTTPError
@@ -19,7 +20,7 @@ from app.renderer import render
 from app.subtitle import Cue, font_name, write_cues
 from app.timeline import editing_plan
 from app.validation import Highlight, Segment
-from app.youtube_auth import Reply, Vault, YouTubeError, authorize
+from app.youtube_auth import GoogleAccount, Reply, Vault, YouTubeError, authorize
 from app.youtube_download import download, video_id
 from app.youtube_publish import Metadata, Post, Publisher
 
@@ -61,6 +62,15 @@ def test_timeline_ffmpeg_keeps_video_audio_and_subtitles_together(tmp_path, sett
 
     first, second = pixel(2.5), pixel(cues[1].start + 0.15)
     assert first[0] > 180 and first[2] < 50 and second[2] > 180 and second[0] < 50
+
+    def frequency(seconds):
+        pcm = subprocess.check_output(["ffmpeg", "-v", "error", "-ss", str(seconds), "-i", str(tmp_path / "short.mp4"),
+                                        "-t", "0.2", "-map", "0:a", "-ac", "1", "-ar", "16000", "-f", "s16le", "-"])
+        signal = array("h", pcm)
+        return sum(a < 0 <= b for a, b in zip(signal, signal[1:])) * 5
+
+    assert frequency(2.5) == pytest.approx(440, abs=25)
+    assert frequency(cues[1].start + 0.15) == pytest.approx(650, abs=25)
 
 
 def test_cut_only_exact_adjacent_complete_repeat(tmp_path, korean_transcript):
@@ -143,6 +153,34 @@ def test_oauth_loopback_pkce_checks_state_and_local_vault(tmp_path):
         assert b"private-fixture-token" not in data.read_bytes()
     else:
         assert data.stat().st_mode & 0o777 == 0o600
+
+
+def test_desktop_oauth_exchanges_code_selects_channel_and_revokes(tmp_path, monkeypatch):
+    monkeypatch.setattr("app.youtube_auth.authorize", lambda _: ("example-code", {
+        "redirect_uri": "http://127.0.0.1:12345/oauth/callback", "code_verifier": "example-verifier"}))
+    client = tmp_path / "example-client.json"
+    client.write_text(json.dumps({"installed": {"client_id": "client.apps.googleusercontent.com",
+                                                  "client_secret": "fixture-client"}}), encoding="utf-8")
+    requests = []
+
+    class Transport:
+        def request(self, method, url, headers=None, data=None):
+            requests.append((method, url, headers, data))
+            if url.endswith("/token"):
+                assert parse_qs(data.decode())["code_verifier"] == ["example-verifier"]
+                return Reply(200, {}, {"access_token": "access", "refresh_token": "refresh"})
+            if method == "GET":
+                assert headers["Authorization"] == "Bearer access"
+                return Reply(200, {}, {"items": [{"id": "test-channel", "snippet": {"title": "채널"}}]})
+            assert parse_qs(data.decode())["token"] == ["refresh"]
+            return Reply(200, {}, {})
+
+    vault = Vault(tmp_path / "protected")
+    account = GoogleAccount(vault, Transport())
+    assert account.connect(client) == {"id": "test-channel", "title": "채널"}
+    assert vault.read("account")["refresh_token"] == "refresh"
+    assert account.disconnect() and vault.read("account") == {}
+    assert [request[0] for request in requests] == ["POST", "GET", "POST"]
 
 
 def publisher_fixture(tmp_path, responses):

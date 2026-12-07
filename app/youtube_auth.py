@@ -244,12 +244,16 @@ class GoogleAccount:
 
     def disconnect(self):
         saved = self.vault.read("account")
-        if saved:
+        if not saved:
+            return True
+        try:
             reply = self.transport.request("POST", "https://oauth2.googleapis.com/revoke",
                                            {"Content-Type": "application/x-www-form-urlencoded"},
                                            urlencode({"token": saved["refresh_token"]}).encode())
-            if reply.status not in (200, 400):
-                raise YouTubeError(error_text(reply))
+            return reply.status in (200, 400)
+        except NetworkError:
+            return False
+        finally:
             self.vault.forget("account")
 
 

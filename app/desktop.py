@@ -16,7 +16,7 @@ from PySide6.QtWidgets import (
 
 from app.config import ROOT, Settings, load_settings
 from app.desktop_widgets import LAYOUTS, STYLE, Editor, Preview, SettingsDialog, apply_preferences, button, divider, label
-from app.desktop_youtube import ChannelDialog, DownloadDialog, PublishDialog
+from app.desktop_youtube import PRIVACY, ChannelDialog, DownloadDialog, PublishDialog
 from app.editing import Clip, jobs_in, read_edit, render_edit, source_captions
 from app.hardware import inspect
 from app.pipeline import Pipeline, videos_in
@@ -278,9 +278,11 @@ class StudioWindow(QMainWindow):
 
             self.launch(lambda _: self.publisher.account.connect(client_path), connected)
         elif action == "disconnect":
-            def disconnected(_):
+            def disconnected(revoked):
                 self.save_posting({})
-                self.set_status("YouTube 채널 연결을 해제했습니다.")
+                detail = ("YouTube 채널 연결을 해제했습니다." if revoked else
+                          "로컬 연결을 해제했습니다. Google 계정에서 앱 권한을 확인하세요.")
+                self.set_status(detail, not revoked)
 
             self.launch(lambda _: self.publisher.account.disconnect(), disconnected)
         else:
@@ -341,8 +343,6 @@ class StudioWindow(QMainWindow):
 
     @staticmethod
     def youtube_receipt(receipt):
-        from app.desktop_youtube import PRIVACY
-
         status = ("이미 업로드된 영상" if receipt["duplicate"] else
                   "YouTube 예약 완료" if receipt["scheduled"] else "YouTube 업로드 완료")
         actual = receipt.get("actual_privacy")
@@ -366,6 +366,9 @@ class StudioWindow(QMainWindow):
                 task.progress.emit(5, "metadata")
                 previous = self.publisher.previous_post(path, channel)
                 if previous:
+                    if (previous.privacy != posting.get("privacy", "private") or previous.publish_at is not None
+                            or previous.made_for_kids != posting["made_for_kids"]):
+                        raise ValueError("이전 업로드의 공개 범위나 시청 대상이 현재 자동 게시 설정과 다릅니다.")
                     post = previous
                 else:
                     metadata, _ = self.publishing_metadata(path, clip["title"], clip.get("summary", ""), settings)
