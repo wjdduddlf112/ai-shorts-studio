@@ -1,0 +1,101 @@
+import shutil
+from pathlib import Path
+
+import pytest
+
+from app.config import Region
+from app.highlight import discover
+from app.layout import LayoutPlan
+from app.media import command, probe
+from app.pipeline import Pipeline
+from app.renderer import render
+from app.subtitle import font_name, write_subtitles
+from app.validation import digest_file, json_read
+from app.watcher import Watcher
+
+
+@pytest.fixture(scope="module")
+def synthetic(tmp_path_factory):
+    if not shutil.which("ffmpeg") or not shutil.which("ffprobe"):
+        pytest.fail("FFmpeg and FFprobe are required for integration tests")
+    path = tmp_path_factory.mktemp("합성 영상") / "발표 테스트.mkv"
+    command(["ffmpeg", "-nostdin", "-v", "error", "-f", "lavfi", "-i", "testsrc2=s=320x180:r=30",
+             "-f", "lavfi", "-i", "sine=f=390:r=48000", "-t", "34",
+             "-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac", str(path)])
+    return path
+
+
+def require_font(settings):
+    family = font_name(settings.brand)
+    if not family:
+        pytest.fail("A Korean font is required to verify subtitle burn-in")
+    return family
+
+
+@pytest.mark.parametrize("mode", ["face_focus", "presentation", "original_fit"])
+def test_renderer_ffprobe(tmp_path, settings, hardware, korean_transcript, synthetic, mode):
+    family = require_font(settings)
+    src = probe(synthetic)
+    assert src.aspect_ratio == "16:9"
+    assert src.audio_index is not None
+    clip = discover(korean_transcript, settings, hardware)[0][0]
+    if mode == "face_focus":
+        plan = LayoutPlan(mode, "test", [(0, 0.48, 0.43), (2, 0.56, 0.43), (7, 0.43, 0.42)])
+    elif mode == "presentation":
+        plan = LayoutPlan(mode, "test", pip=Region(x=0.66, y=0.5, width=0.34, height=0.5),
+                          slides=Region(x=0, y=0, width=0.66, height=1))
+    else:
+        plan = LayoutPlan(mode, "test")
+    assert write_subtitles(korean_transcript, clip, tmp_path / "short_01", settings.brand, settings.render, family)
+    result = render(synthetic, src, clip, plan, tmp_path, "short_01", settings)
+    assert (result["width"], result["height"], result["nominal_fps"]) == (360, 640, 30.0)
+    assert result["fps"] == pytest.approx(30.0, abs=0.1)
+    assert result["codec"] == "h264" and result["pixel_format"] == "yuv420p"
+    assert result["audio_streams"][0]["codec_name"] == "aac"
+
+
+def test_watch_waits_for_copy_and_skips_same_content(tmp_path, settings, hardware, korean_transcript,
+                                                  synthetic, monkeypatch):
+    require_font(settings)
+    settings.layout.mode = "original_fit"
+    settings.watch.stable_seconds = 3
+    settings.paths.input.mkdir()
+    file = settings.paths.input / "원본 영상.mkv"
+    raw = synthetic.read_bytes()
+    file.write_bytes(raw[:4096])
+    watcher = Watcher(Pipeline(settings, hardware))
+    calls = []
+
+    def transcribe(source, info, digest):
+        calls.append(digest)
+        return korean_transcript, False
+
+    monkeypatch.setattr(watcher.pipeline.asr, "get", transcribe)
+    assert watcher.poll([file], 0) == []
+    assert watcher.poll([file], 2) == []
+    with file.open("ab") as handle:
+        handle.write(raw[4096:])
+    assert watcher.poll([file], 3) == []
+    assert watcher.poll([file], 5) == []
+    first = watcher.poll([file], 6)[0]
+    assert first["status"] == "completed"
+    assert first["clips"][0]["subtitle_cues"] > 0
+    assert digest_file(file) == digest_file(synthetic)
+    report = json_read(Path(first["output"]) / "report.json")
+    assert report["highlights"]["methods"] == ["rules"]
+    copy = settings.paths.input / "duplicate.mkv"
+    shutil.copyfile(file, copy)
+    assert watcher.poll([file, copy], 7) == []
+    duplicate = watcher.poll([file, copy], 10)[0]
+    assert duplicate["output"] == first["output"] and duplicate["skipped_duplicate"]
+    assert len(calls) == 1
+
+
+def test_invalid_input_leaves_failure_log(settings, hardware, tmp_path):
+    bad = tmp_path / "broken.mp4"
+    bad.write_bytes(b"bad mp4")
+    result = Pipeline(settings, hardware).run(bad)
+    assert result["status"] == "failed" and "ffprobe" in result["error"]
+    assert bad.read_bytes() == b"bad mp4"
+    assert list((settings.paths.logs / "jobs").glob("*.json"))
+    assert not list(settings.paths.output.iterdir())

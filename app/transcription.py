@@ -1,0 +1,123 @@
+import hashlib
+import json
+import logging
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+from app.config import Settings
+from app.hardware import Hardware, whisper_profile
+from app.media import Media, extract_audio
+from app.validation import Segment, Transcript, Word, digest_file, json_read, json_write, number
+
+LOGGER = logging.getLogger(__name__)
+CACHE_VERSION = 1
+
+
+def prepare_model(model: str, directory: Path) -> str:
+    from faster_whisper.utils import download_model
+    from huggingface_hub.errors import LocalEntryNotFoundError
+
+    path = Path(model)
+    if path.is_absolute() or path.is_dir():
+        for filename in ("model.bin", "config.json", "tokenizer.json"):
+            if not (path / filename).is_file():
+                raise ValueError(f"Local Faster-Whisper model is missing {filename} in {path}")
+        return str(path)
+    directory.mkdir(parents=True, exist_ok=True)
+    options = {"cache_dir": str(directory), "use_auth_token": False}
+    try:
+        cached = download_model(model, local_files_only=True, **options)
+        if all((Path(cached) / name).is_file() for name in ("model.bin", "config.json", "tokenizer.json")):
+            return cached
+    except LocalEntryNotFoundError:
+        pass
+    return download_model(model, **options)
+
+
+def model_identity(model: str) -> str:
+    model_bin = Path(model) / "model.bin"
+    if not model_bin.is_file():
+        return model
+    # Include adjacent tokenizer files so a changed vocabulary invalidates old transcripts.
+    entries = [(file.name, file.stat().st_size, file.stat().st_mtime_ns)
+               for file in sorted(model_bin.parent.iterdir()) if file.is_file()]
+    return f"{model}:{entries!r}"
+
+
+class Transcriber:
+    def __init__(self, settings: Settings, hardware: Hardware):
+        self.settings = settings
+        self.hardware = hardware
+        self.engine = None
+        self.model, self.device, self.compute = whisper_profile(settings, hardware)
+
+    def _infer(self, wav: Path, duration: float) -> Transcript:
+        from faster_whisper import WhisperModel
+
+        if self.engine is None:
+            self.engine = WhisperModel(
+                prepare_model(self.model, self.settings.paths.models), device=self.device,
+                compute_type=self.compute, local_files_only=True,
+                cpu_threads=self.settings.whisper.cpu_threads or min(8, self.hardware.logical_cpus),
+            )
+        conf = self.settings.whisper
+        stream, info = self.engine.transcribe(
+            str(wav), language=conf.language, beam_size=conf.beam_size, word_timestamps=True,
+            vad_filter=True, vad_parameters={"min_silence_duration_ms": conf.vad_min_silence_ms},
+        )
+        segments = []
+        for raw in stream:
+            start, end = max(0, number(raw.start)), min(duration, number(raw.end))
+            if end <= start or not raw.text.strip():
+                continue
+            words = []
+            for word in raw.words or []:
+                a, b = max(start, number(word.start, start)), min(end, number(word.end, end))
+                if b > a and word.word.strip():
+                    words.append(Word(start=a, end=b, text=word.word, probability=min(1, max(0, word.probability))))
+            segments.append(Segment(start=start, end=end, text=raw.text.strip(), words=words,
+                                    avg_logprob=number(raw.avg_logprob),
+                                    no_speech_prob=min(1, max(0, raw.no_speech_prob))))
+        return Transcript(language=info.language, language_probability=info.language_probability,
+                          model=self.model, device=self.device, compute_type=self.compute,
+                          source_duration=duration, duration_after_vad=info.duration_after_vad,
+                          segments=segments)
+
+    def get(self, source: Path, info: Media, source_hash: str) -> tuple[Transcript, bool]:
+        key = {
+            "version": CACHE_VERSION, "model": model_identity(self.model),
+            "whisper": self.settings.whisper.model_dump(mode="json", exclude={"device", "cpu_threads"}),
+            "audio_stream": info.audio_index,
+        }
+        revision = hashlib.sha256(json.dumps(key, sort_keys=True).encode()).hexdigest()[:24]
+        cache = self.settings.paths.cache / "transcripts" / source_hash / f"{revision}.json"
+        if cache.is_file():
+            try:
+                return Transcript.model_validate(json_read(cache)), True
+            except (ValueError, OSError):
+                LOGGER.warning("Ignoring unreadable transcript cache: %s", cache)
+        if info.audio_index is None:
+            return Transcript(language=self.settings.whisper.language, language_probability=0,
+                              model="none", device="none", compute_type="none", source_duration=info.duration,
+                              duration_after_vad=0, segments=[]), False
+        cache.parent.mkdir(parents=True, exist_ok=True)
+        with TemporaryDirectory(prefix="audio-", dir=cache.parent) as temporary:
+            wav = Path(temporary) / "speech.wav"
+            extract_audio(source, wav, info)
+            try:
+                result = self._infer(wav, info.duration)
+            except (RuntimeError, OSError) as exc:
+                if self.device == "cpu":
+                    raise
+                LOGGER.warning("CUDA Whisper failed. Retrying with CPU int8: %s", exc)
+                self.engine = None
+                self.device, self.compute = "cpu", "int8"
+                result = self._infer(wav, info.duration)
+            finally:
+                if self.device == "cuda":
+                    # Free GPU memory before Ollama evaluates the transcript.
+                    self.engine = None
+        if digest_file(source) != source_hash:
+            raise RuntimeError("Source changed during transcription. Retry after the copy is complete.")
+        json_write(cache, result.model_dump(mode="json"))
+        return result, False

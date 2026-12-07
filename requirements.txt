@@ -1,0 +1,7 @@
+faster-whisper>=1.1,<2
+# PyAV 19 removed the metadata_errors argument used by Faster-Whisper 1.2.
+av>=11,<19
+opencv-python-headless>=4.10,<5
+pydantic>=2.9,<3
+PyYAML>=6.0,<7
+pytest>=8,<10

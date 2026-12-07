@@ -1,0 +1,145 @@
+import json
+import logging
+import os
+import platform
+import shutil
+import subprocess
+from dataclasses import asdict, dataclass
+from pathlib import Path
+
+from app.config import Settings
+from app.media import MediaError, command
+from app.validation import number
+
+LOGGER = logging.getLogger(__name__)
+
+
+def optional_command(args: list[str]) -> str:
+    try:
+        return command(args, timeout=8).strip()
+    except (MediaError, subprocess.TimeoutExpired):
+        return ""
+
+
+def windows_hardware() -> dict:
+    cmd = ("[Console]::OutputEncoding = [Text.Encoding]::UTF8; "
+           "$c = Get-CimInstance Win32_ComputerSystem; "
+           "$p = Get-CimInstance Win32_Processor | Select-Object -First 1; "
+           "$g = @(Get-CimInstance Win32_VideoController | Select-Object Name,AdapterRAM); "
+           "[pscustomobject]@{cpu=$p.Name; ram=$c.TotalPhysicalMemory; gpus=$g} | ConvertTo-Json -Compress")
+    result = optional_command(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", cmd])
+    try:
+        return json.loads(result)
+    except ValueError:
+        return {}
+
+
+def available_threads() -> int:
+    affinity = getattr(os, "sched_getaffinity", None)
+    return max(1, len(affinity(0)) if affinity else (os.cpu_count() or 1))
+
+
+def cpu_and_ram() -> tuple[str, int, list]:
+    cpu = platform.processor() or platform.machine()
+    if os.name == "nt":
+        data = windows_hardware()
+        gpu_entries = [{"name": item["Name"], "vram_mib": None} for item in (data.get("gpus") or [])]
+        return data.get("cpu") or cpu, int(data.get("ram") or 0), gpu_entries
+    cpuinfo = Path("/proc/cpuinfo")
+    if cpuinfo.is_file():
+        cpu = next((line.split(":", 1)[1].strip() for line in cpuinfo.read_text().splitlines()
+                    if line.startswith("model name") and ":" in line), cpu)
+    ram = 0
+    if hasattr(os, "sysconf"):
+        try:
+            ram = os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES")
+        except (ValueError, OSError):
+            pass
+    gpu_entries = []
+    pci = optional_command(["lspci"])
+    for line in pci.splitlines():
+        kinds = ("VGA compatible controller:", "3D controller:", "Display controller:")
+        gpu_entries += [{"name": line.split(kind, 1)[1].strip(), "vram_mib": None}
+                        for kind in kinds if kind in line]
+    return cpu, ram, gpu_entries
+
+
+@dataclass(frozen=True)
+class Hardware:
+    os: str
+    cpu: str
+    logical_cpus: int
+    ram_gib: float
+    gpus: list[dict]
+    vram_mib: int
+    disk_free_gib: float
+    python: str
+    ffmpeg: str | None
+    ffprobe: str | None
+    libass: bool
+    libx264: bool
+    cuda_visible: bool
+    ollama: str | None
+    ollama_running: bool
+    ollama_models: list[str]
+
+    def data(self) -> dict:
+        return asdict(self)
+
+
+def inspect(workspace: Path, ollama_url: str) -> Hardware:
+    from app.local_llm import Ollama
+
+    cpu, ram, gpus = cpu_and_ram()
+    result = optional_command(["nvidia-smi", "--query-gpu=name,memory.total", "--format=csv,noheader,nounits"])
+    nvidia = [{"name": line.rsplit(",", 1)[0].strip(), "vram_mib": int(number(line.rsplit(",", 1)[1]))}
+              for line in result.splitlines() if "," in line]
+    if nvidia:
+        gpus = nvidia + [item for item in gpus if "nvidia" not in item["name"].lower()]
+    try:
+        import ctranslate2
+
+        cuda = ctranslate2.get_cuda_device_count() > 0 and bool(ctranslate2.get_supported_compute_types("cuda"))
+    except (ImportError, OSError, RuntimeError, ValueError):
+        cuda = False
+    installed = Ollama(ollama_url).installed()
+    filters = optional_command(["ffmpeg", "-hide_banner", "-filters"])
+    encoders = optional_command(["ffmpeg", "-hide_banner", "-encoders"])
+    ffmpeg = optional_command(["ffmpeg", "-version"]).splitlines()
+    ffprobe = optional_command(["ffprobe", "-version"]).splitlines()
+    return Hardware(
+        os=platform.platform(), cpu=cpu, logical_cpus=available_threads(), ram_gib=round(ram / 2**30, 2),
+        gpus=gpus, vram_mib=nvidia[0]["vram_mib"] if nvidia else 0,
+        disk_free_gib=round(shutil.disk_usage(workspace).free / 2**30, 2),
+        python=platform.python_version(), ffmpeg=ffmpeg[0] if ffmpeg else None,
+        ffprobe=ffprobe[0] if ffprobe else None, libass=" ass " in filters, libx264=" libx264 " in encoders,
+        cuda_visible=cuda, ollama=shutil.which("ollama"), ollama_running=installed is not None,
+        ollama_models=installed or [],
+    )
+
+
+def whisper_profile(settings: Settings, hardware: Hardware) -> tuple[str, str, str]:
+    conf = settings.whisper
+    cuda = conf.device != "cpu" and hardware.cuda_visible
+    if conf.device == "cuda" and not cuda:
+        LOGGER.warning("CUDA unavailable. Using CPU int8.")
+    model = conf.model
+    if model == "auto":
+        if cuda:
+            model = "medium" if hardware.vram_mib >= 8000 else "small"
+        else:
+            model = "small" if hardware.ram_gib >= 8 else "base"
+    return model, "cuda" if cuda else "cpu", "int8_float16" if cuda else "int8"
+
+
+def ollama_profile(settings: Settings, hardware: Hardware) -> str:
+    requested = settings.highlights.ollama_model
+    if requested != "auto":
+        return requested
+    small, large = "qwen2.5:1.5b", "qwen2.5:7b"
+    preferred = large if hardware.vram_mib >= 8000 and hardware.ram_gib >= 8 else small
+    available = hardware.ollama_models
+    for name in (preferred, small, large):
+        if name in available:
+            return name
+    return preferred

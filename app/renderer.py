@@ -1,0 +1,127 @@
+import math
+import shutil
+from pathlib import Path
+
+from app.config import Region, Settings
+from app.hardware import available_threads
+from app.layout import LayoutPlan
+from app.media import Media, MediaError, command, probe
+from app.validation import Highlight
+
+
+def fit(width: int, height: int, background: str) -> str:
+    return (f"scale={width}:{height}:force_original_aspect_ratio=decrease:force_divisible_by=2,"
+            f"pad={width}:{height}:(ow-iw)/2:(oh-ih)/2:0x{background}")
+
+
+def crop_region(region: Region, width: int, height: int) -> str:
+    x, y = int(width * region.x), int(height * region.y)
+    w = min(width - x, max(2, int(region.width * width)))
+    h = min(height - y, max(2, int(region.height * height)))
+    return f"crop={w}:{h}:{x}:{y}:exact=1"
+
+
+def tracked_axis(points: list[tuple[float, float, float]], axis: int, dimension: int, crop: int) -> str:
+    if dimension == crop:
+        return "0"
+    offsets = [(point[0], max(0, min(dimension - crop, point[axis] * dimension - crop / 2))) for point in points]
+    expr = [f"{offsets[0][1]:.3f}"]
+    for (a, old), (b, new) in zip(offsets, offsets[1:]):
+        if abs(new - old) > 0.04:
+            expr.append(f"{new - old:+.3f}*clip((t-{a:.3f})/{b - a:.3f},0,1)")
+    return "'" + "".join(expr) + "'"
+
+
+def video_graph(info: Media, plan: LayoutPlan, settings: Settings) -> list[str]:
+    r, brand = settings.render, settings.brand
+    width, height = info.display_size
+    out_w, out_h = r.width, r.height
+    bg = brand.canvas_color[1:]
+    graph = [f"[0:{info.video_index}]scale={width}:{height},setsar=1,fps={r.fps},setpts=PTS-STARTPTS[src]"]
+    if plan.mode == "face_focus" and plan.points:
+        crop_w = max(2, min(width, int(height * 9 / 16)) // 2 * 2)
+        crop_h = max(2, min(height, int(width * 16 / 9)) // 2 * 2)
+        x = tracked_axis(plan.points, 1, width, crop_w)
+        y = tracked_axis(plan.points, 2, height, crop_h)
+        graph.append(f"[src]crop={crop_w}:{crop_h}:{x}:{y}:exact=1,scale={out_w}:{out_h}[canvas]")
+    elif plan.mode == "presentation" and plan.pip and plan.slides:
+        graph.append("[src]split[slides][person]")
+        top = 2 * int(out_h * 0.57 / 2)
+        graph.extend([
+            f"[slides]{crop_region(plan.slides, width, height)},{fit(out_w, top, bg)}[top]",
+            f"[person]{crop_region(plan.pip, width, height)},{fit(out_w, out_h - top, bg)}[bottom]",
+            "[top][bottom]vstack[canvas]",
+        ])
+    elif settings.layout.background == "blur":
+        graph.append("[src]split[bg][content]")
+        graph.extend([
+            "[bg]scale=144:256:force_original_aspect_ratio=increase:force_divisible_by=2,"
+            f"crop=144:256,boxblur=8:2,eq=brightness=-0.09,scale={out_w}:{out_h}[backdrop]",
+            f"[content]scale={out_w}:{out_h}:force_original_aspect_ratio=decrease:force_divisible_by=2[foreground]",
+            "[backdrop][foreground]overlay=(W-w)/2:(H-h)/2[canvas]",
+        ])
+    else:
+        graph.append(f"[src]{fit(out_w, out_h, bg)}[canvas]")
+    return graph
+
+
+def verify(path: Path, settings: Settings, duration: float, audio: bool) -> dict:
+    media = probe(path)
+    conf = settings.render
+    errors = []
+    if (media.width, media.height, media.aspect_ratio) != (conf.width, conf.height, "9:16"):
+        errors.append("Unexpected video dimensions or aspect ratio")
+    if media.codec != "h264" or media.pixel_format != "yuv420p" or "mp4" not in media.format.split(","):
+        errors.append("Expected H.264 yuv420p in MP4")
+    if (abs(media.nominal_fps - conf.fps) > 0.01 or abs(media.fps - conf.fps) > 0.1
+            or abs(media.duration - duration) > max(0.16, 3 / conf.fps)):
+        errors.append(f"Unexpected frame rate or duration ({media.fps:.3f} fps, {media.duration:.3f}s)")
+    if audio and (not media.audio_streams or media.audio_streams[0].get("codec_name") != "aac"):
+        errors.append("Expected an AAC audio stream")
+    if errors:
+        raise MediaError("; ".join(errors))
+    return media.data()
+
+
+def render(source: Path, info: Media, clip: Highlight, plan: LayoutPlan,
+           directory: Path, name: str, settings: Settings) -> dict:
+    conf, brand = settings.render, settings.brand
+    directory = directory.resolve()
+    duration = clip.end - clip.start
+    if not math.isfinite(duration) or not 0 <= clip.start < clip.end <= info.duration + 0.02:
+        raise MediaError("Clip timestamp is outside the input video")
+    threads = conf.threads or min(8, available_threads())
+    args = ["ffmpeg", "-nostdin", "-v", "error", "-y", "-threads", str(threads), "-ss", f"{clip.start:.6f}",
+            "-i", str(source.resolve())]
+    graph = video_graph(info, plan, settings)
+    main = "canvas"
+    if brand.logo:
+        args.extend(["-i", str(brand.logo)])
+        ratio = conf.width / 1080
+        logo_width, x, y = (round(item * ratio) for item in (brand.logo_width, brand.logo_left, brand.logo_top))
+        graph.extend([f"[1:v]scale={logo_width}:-1,format=rgba[logo]",
+                      f"[canvas][logo]overlay={x}:{y}[branded]"])
+        main = "branded"
+    font_arg = ""
+    if brand.font_dir:
+        fonts = directory / "fonts"
+        fonts.mkdir(exist_ok=True)
+        for file in brand.font_dir.iterdir():
+            if file.is_file() and file.suffix.lower() in {".ttf", ".ttc", ".otf"}:
+                target = fonts / file.name
+                if not target.exists():
+                    shutil.copyfile(file, target)
+        font_arg = ":fontsdir=fonts"
+    graph.append(f"[{main}]ass={name}.ass{font_arg},setsar=1,format=yuv420p[out]")
+    audio_index = info.audio_index
+    audio_args = [] if audio_index is None else [
+        "-map", f"0:{audio_index}", "-af", "aresample=async=1:first_pts=0,apad", "-c:a", "aac",
+        "-ar", "48000", "-ac", "2", "-b:a", "160k",
+    ]
+    args.extend(["-filter_complex_threads", str(min(4, threads)), "-filter_complex", ";".join(graph),
+                 "-map", "[out]", *audio_args, "-t", f"{duration:.6f}", "-c:v", "libx264",
+                 "-fps_mode", "cfr", "-r", str(conf.fps),
+                 "-threads:v", str(threads), "-preset", conf.preset, "-crf", str(conf.crf),
+                 "-map_metadata", "-1", "-map_chapters", "-1", "-movflags", "+faststart", name + ".mp4"])
+    command(args, cwd=directory)
+    return verify(directory / (name + ".mp4"), settings, duration, audio_index is not None)

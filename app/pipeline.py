@@ -1,0 +1,180 @@
+import hashlib
+import json
+import logging
+import os
+import shutil
+import time
+from dataclasses import replace
+from datetime import datetime, timezone
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from uuid import uuid4
+
+from app.config import Settings
+from app.hardware import Hardware, ollama_profile
+from app.highlight import discover
+from app.layout import choose
+from app.local_llm import Ollama
+from app.media import probe
+from app.renderer import render
+from app.subtitle import font_name, write_subtitles
+from app.transcription import Transcriber, model_identity
+from app.validation import (
+    VIDEO_SUFFIXES, digest_file, file_lock, file_snapshot, json_read, json_write, safe_stem,
+)
+
+LOGGER = logging.getLogger(__name__)
+PIPELINE_VERSION = 4
+
+
+class JobBusy(RuntimeError):
+    pass
+
+
+def utc_now() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def videos_in(path: Path) -> list[Path]:
+    return sorted((file for file in path.iterdir() if file.is_file() and not file.name.startswith(".")
+                   and file.suffix.lower() in VIDEO_SUFFIXES), key=lambda p: p.name.casefold())
+
+
+class Pipeline:
+    def __init__(self, settings: Settings, hardware: Hardware):
+        self.settings = settings
+        self.hw = hardware
+        self.asr = Transcriber(settings, hardware)
+        for path in (settings.paths.output, settings.paths.cache, settings.paths.logs):
+            path.mkdir(parents=True, exist_ok=True)
+
+    def _revision(self) -> str:
+        data = self.settings.model_dump(mode="json", exclude={"watch"})
+        model = ollama_profile(self.settings, self.hw)
+        data["version"] = PIPELINE_VERSION
+        data["whisper_resolved"] = model_identity(self.asr.model)
+        data["ollama_available"] = (model if self.settings.highlights.mode != "rules"
+                                    and model in self.hw.ollama_models else None)
+        data["logo_hash"] = digest_file(self.settings.brand.logo) if self.settings.brand.logo else None
+        return hashlib.sha256(json.dumps(data, sort_keys=True).encode()).hexdigest()[:12]
+
+    def _completed(self, directory: Path, digest: str, revision: str) -> bool:
+        try:
+            report = json_read(directory / "report.json")
+            return (report["source_sha256"] == digest and report["revision"] == revision
+                    and report["status"] in ("completed", "no_highlights")
+                    and all((directory / name).is_file() for name in ("transcript.json", "highlights.json"))
+                    and all((directory / file).stat().st_size > 0
+                            for clip in report["clips"] for file in clip["files"]))
+        except (OSError, ValueError, KeyError, TypeError):
+            return False
+
+    def run(self, source: Path, force: bool = False) -> dict:
+        source = source.resolve(strict=True)
+        if not source.is_file() or source.suffix.lower() not in VIDEO_SUFFIXES:
+            raise ValueError(f"Unsupported video file: {source}")
+        folders = self.settings.paths
+        if any(source.is_relative_to(folder) for folder in (folders.output, folders.cache, folders.logs)):
+            raise ValueError("The source video must be outside the output, cache and log directories")
+        snapshot = file_snapshot(source)
+        digest = digest_file(source)
+        if snapshot != file_snapshot(source):
+            raise ValueError("Source changed while hashing. Retry after the copy completes.")
+        if self.settings.highlights.mode == "auto":
+            installed = Ollama(self.settings.highlights.ollama_url).installed()
+            self.hw = replace(self.hw, ollama_running=installed is not None, ollama_models=installed or [])
+        revision = self._revision()
+        registry = folders.cache / "jobs" / f"{digest}-{revision}.json"
+        lock = file_lock(folders.cache / "locks" / f"{digest}.lock")
+        try:
+            lock.__enter__()
+        except OSError as exc:
+            raise JobBusy(f"Another process is already working on {source.name}") from exc
+        try:
+            return self._locked(source, digest, snapshot, revision, registry, force)
+        finally:
+            lock.__exit__(None, None, None)
+
+    def _locked(self, source: Path, digest: str, snapshot: tuple, revision: str,
+                registry: Path, force: bool) -> dict:
+        folders = self.settings.paths
+        base = f"{safe_stem(source)}--{digest[:14]}-{revision[:7]}"
+        target = folders.output / base
+        if registry.is_file() and not force:
+            try:
+                existing = folders.output / Path(json_read(registry)["directory"]).name
+                if self._completed(existing, digest, revision):
+                    return json_read(existing / "report.json") | {"skipped_duplicate": True}
+            except (OSError, ValueError, KeyError, TypeError):
+                LOGGER.warning("Ignoring invalid job registry: %s", registry)
+        if not force and self._completed(target, digest, revision):
+            json_write(registry, {"directory": target.name})
+            return json_read(target / "report.json") | {"skipped_duplicate": True}
+
+        attempt = uuid4().hex[:10]
+        if target.exists():
+            target = target.with_name(f"{base}-{attempt}")
+        history = folders.logs / "jobs" / f"{base}-{attempt}.json"
+        report = {"source": str(source), "source_sha256": digest, "revision": revision,
+                  "output": str(target), "started_at_utc": utc_now(), "status": "running",
+                  "error": None, "clips": []}
+        clock = time.perf_counter()
+        json_write(history, report)
+        LOGGER.info("Processing %s", source)
+        try:
+            with TemporaryDirectory(prefix=".render-", dir=folders.output) as temporary:
+                staging = Path(temporary)
+                generated = staging / "result"
+                generated.mkdir()
+                self._generate(source, digest, generated, report)
+                if file_snapshot(source) != snapshot or digest_file(source) != digest:
+                    raise ValueError("Source changed during processing. Retry after the copy completes.")
+                report["status"] = "completed" if report["clips"] else "no_highlights"
+                report["elapsed_seconds"] = round(time.perf_counter() - clock, 3)
+                report["finished_at_utc"] = utc_now()
+                json_write(generated / "report.json", report)
+                os.replace(generated, target)
+            json_write(registry, {"directory": target.name})
+        except Exception as exc:
+            report["status"] = "failed"
+            report["elapsed_seconds"] = round(time.perf_counter() - clock, 3)
+            report["finished_at_utc"] = utc_now()
+            report["error"] = f"{type(exc).__name__}: {exc}"
+            LOGGER.exception("Failed to process %s", source)
+        json_write(history, report)
+        return report
+
+    def _generate(self, source: Path, digest: str, target: Path, report: dict) -> None:
+        info = probe(source)
+        report["source_media"] = info.data()
+        transcript, cached = self.asr.get(source, info, digest)
+        json_write(target / "transcript.json", transcript.model_dump(mode="json"))
+        report["transcription"] = {"model": transcript.model, "device": transcript.device,
+                                   "compute_type": transcript.compute_type, "cache_hit": cached,
+                                   "segment_count": len(transcript.segments)}
+        clips, review = discover(transcript, self.settings, self.hw)
+        report["highlights"] = review | {
+            "methods": sorted({clip.method for clip in clips}),
+            "reason": None if clips else ("no_speech" if not transcript.segments else "no_qualified_highlights"),
+        }
+        brand = self.settings.brand
+        family = font_name(brand) if clips else None
+        if clips and not family:
+            raise ValueError("No Korean font found. Install Malgun Gothic or Noto Sans CJK KR, or set brand.font_name.")
+        report["subtitle_font"] = family
+        for index, clip in enumerate(clips, 1):
+            name = f"short_{index:02}"
+            plan = choose(source, info, clip.start, clip.end, self.settings.layout)
+            clip.layout = plan.mode
+            count = write_subtitles(transcript, clip, target / name, brand, self.settings.render, family)
+            metadata = render(source, info, clip, plan, target, name, self.settings)
+            report["clips"].append({
+                "title": clip.title, "start": clip.start, "end": clip.end, "duration": clip.end - clip.start,
+                "files": [name + suffix for suffix in (".mp4", ".srt", ".ass")],
+                "subtitle_cues": count, "layout": plan.mode, "layout_reason": plan.reason,
+                "verified_output": metadata,
+            })
+        json_write(target / "highlights.json", [clip.model_dump(mode="json") for clip in clips])
+        fonts = target / "fonts"
+        if fonts.exists():
+            shutil.rmtree(fonts)

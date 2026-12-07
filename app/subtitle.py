@@ -1,0 +1,214 @@
+import logging
+import os
+import re
+import shutil
+import unicodedata
+from dataclasses import dataclass
+from pathlib import Path
+
+from app.config import Brand, Render
+from app.hardware import optional_command
+from app.highlight import keywords
+from app.validation import Highlight, Transcript
+
+LOGGER = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True)
+class Cue:
+    start: float
+    end: float
+    lines: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class Token:
+    start: float
+    end: float
+    text: str
+
+
+def cells(value: str) -> int:
+    return sum(0 if unicodedata.combining(char) else 2 if unicodedata.east_asian_width(char) in "WF" else 1
+               for char in value)
+
+
+def font_name(brand: Brand) -> str | None:
+    if brand.font_name != "auto":
+        return brand.font_name
+    if os.name == "nt":
+        import winreg
+
+        candidates = ("Malgun Gothic", "Noto Sans KR", "Noto Sans CJK KR", "NanumGothic", "Gulim")
+        records = []
+        for hive in (winreg.HKEY_LOCAL_MACHINE, winreg.HKEY_CURRENT_USER):
+            try:
+                folder = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Fonts"
+                with winreg.OpenKey(hive, folder) as key:
+                    records.extend(winreg.EnumValue(key, index)[0]
+                                   for index in range(winreg.QueryInfoKey(key)[1]))
+            except OSError:
+                continue
+        if (Path(os.environ.get("WINDIR", r"C:\Windows")) / "Fonts" / "malgun.ttf").is_file():
+            return "Malgun Gothic"
+        return next((family for family in candidates if any(family in entry for entry in records)), None)
+    command = ["fc-list", ":lang=ko", "family"]
+    if brand.font_dir and shutil.which("fc-scan"):
+        custom = optional_command(["fc-scan", "--format", "%{family}\n", str(brand.font_dir)])
+    else:
+        custom = ""
+    families = [part.strip() for line in (custom + "\n" + optional_command(command)).splitlines()
+                for part in line.split(",") if part.strip()]
+    return next((name for name in ("Noto Sans CJK KR", "Noto Sans KR", "NanumGothic", "Malgun Gothic")
+                 if name in families), next(iter(families), None))
+
+
+def tokens_for(transcript: Transcript, clip: Highlight):
+    for segment in sorted(transcript.segments, key=lambda item: item.start):
+        start, end = max(segment.start, clip.start), min(segment.end, clip.end)
+        if end <= start:
+            continue
+        words_text = " ".join("".join(w.text for w in segment.words).split())
+        if segment.words and words_text == " ".join(segment.text.split()):
+            for word in segment.words:
+                a, b = max(word.start, start), min(word.end, end)
+                if b > a:
+                    yield Token(a - clip.start, b - clip.start, word.text)
+        else:
+            # Real Whisper normally supplies word timings. Avoid assigning unobserved
+            # word timings to a partial segment if they are absent or disagree.
+            if start > segment.start + 0.02 or end < segment.end - 0.02:
+                continue
+            pieces = re.findall(r"\s*\S+", segment.text)
+            for index, part in enumerate(pieces):
+                a = start + (end - start) * index / len(pieces)
+                b = start + (end - start) * (index + 1) / len(pieces)
+                yield Token(a - clip.start, b - clip.start, part)
+
+
+def split_long(token: Token, cap: int):
+    remaining = token.text.strip()
+    leading = " " if token.text[:1].isspace() else ""
+    if cells(remaining) <= cap:
+        yield Token(token.start, token.end, leading + remaining)
+        return
+    count = len(remaining)
+    offset = 0
+    piece = ""
+    duration = token.end - token.start
+    for char in remaining:
+        if cells(piece + char) > cap:
+            yield Token(token.start + duration * offset / count,
+                        token.start + duration * (offset + len(piece)) / count, leading + piece)
+            offset += len(piece)
+            leading, piece = "", ""
+        piece += char
+    if piece:
+        yield Token(token.start + duration * offset / count, token.end, leading + piece)
+
+
+def cues_for(transcript: Transcript, clip: Highlight, cap: int) -> list[Cue]:
+    pending = [part for token in tokens_for(transcript, clip) for part in split_long(token, cap)]
+    cues = []
+    lines: list[str] = []
+    start = end = 0.0
+    for token in pending:
+        text = token.text.strip()
+        if not text:
+            continue
+        joined = lines[-1] + token.text if lines else text
+        breaks_line = cells(joined) > cap
+        split = lines and (
+            token.end - start > 4.2 or token.start - end > 0.65
+            or (breaks_line and len(lines) >= 2)
+            or (len(lines[-1]) > 7 and end - start > 1.35 and lines[-1][-1:] in ".?!。？！")
+        )
+        if split:
+            cues.append(Cue(start, min(max(end + 0.10, start + 0.40), token.start), tuple(lines)))
+            lines = []
+        if not lines:
+            start = token.start
+            lines.append(text)
+        elif breaks_line:
+            lines.append(text)
+        else:
+            lines[-1] = joined
+        end = token.end
+    if lines:
+        cues.append(Cue(start, min(max(end + 0.1, start + 0.40), clip.end - clip.start), tuple(lines)))
+    return [cue for cue in cues if cue.end - cue.start >= 0.02]
+
+
+def clock(seconds: float, ass: bool) -> str:
+    unit = 100 if ass else 1000
+    value = max(0, round(seconds * unit))
+    hours, leftover = divmod(value, unit * 3600)
+    minutes, leftover = divmod(leftover, unit * 60)
+    whole, fraction = divmod(leftover, unit)
+    if ass:
+        return f"{hours}:{minutes:02}:{whole:02}.{fraction:02}"
+    return f"{hours:02}:{minutes:02}:{whole:02},{fraction:03}"
+
+
+def color(value: str) -> str:
+    hex_rgb = value.lstrip("#")
+    return "&H00" + hex_rgb[4:6] + hex_rgb[2:4] + hex_rgb[0:2]
+
+
+def ass_text(value: str) -> str:
+    # Full-width equivalents keep literal ASS metacharacters visible.
+    return value.translate(str.maketrans({"\\": "＼", "{": "｛", "}": "｝"})).replace("\n", " ")
+
+
+def accented(value: str, selected: list[str], brand: Brand) -> str:
+    escaped = ass_text(value)
+    terms = sorted({ass_text(word.strip()) for word in selected if word.strip()}, key=len, reverse=True)
+    if not terms:
+        return escaped
+    pattern = r"(?<!\w)(?:" + "|".join(re.escape(word) for word in terms) + r")(?!\w)"
+    return re.sub(pattern, lambda match: (r"{\1c" + color(brand.accent_color) + "&}" + match[0]
+                                         + r"{\1c" + color(brand.text_color) + "&}"),
+                  escaped, count=1, flags=re.IGNORECASE)
+
+
+def write_subtitles(transcript: Transcript, clip: Highlight, stem: Path, brand: Brand,
+                    render: Render, family: str) -> int:
+    ratio = render.width / 1080
+    cap = min(brand.max_line_cells, int((1080 - brand.margin_left - brand.margin_right)
+                                      / (brand.font_size * 0.60)))
+    cues = cues_for(transcript, clip, max(10, cap))
+    with stem.with_suffix(".srt").open("w", encoding="utf-8-sig", newline="\n") as file:
+        for index, cue in enumerate(cues, 1):
+            file.write(f"{index}\n{clock(cue.start, False)} --> {clock(cue.end, False)}\n"
+                       + "\n".join(cue.lines) + "\n\n")
+    common = f"{color(brand.text_color)},{color(brand.accent_color)},{color(brand.outline_color)}"
+    effect = f"1,{brand.outline_width * ratio:.1f},{brand.shadow * ratio:.1f}"
+    flags = -1 if brand.bold else 0
+    left, right = round(brand.margin_left * ratio), round(brand.margin_right * ratio)
+    style = ("[V4+ Styles]\nFormat: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, "
+             "BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, "
+             "Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n")
+    with stem.with_suffix(".ass").open("w", encoding="utf-8-sig", newline="\n") as file:
+        file.write(f"[Script Info]\nScriptType: v4.00+\nPlayResX: {render.width}\nPlayResY: {render.height}"
+                   "\nWrapStyle: 2\nScaledBorderAndShadow: yes\n\n" + style)
+        for name, size, alignment, vertical in (("Caption", brand.font_size, 2, brand.margin_bottom),
+                                                 ("Title", brand.title_size, 8, brand.title_margin_top)):
+            file.write(f"Style: {name},{family},{round(size * ratio)},{common},&H80000000,{flags},0,0,0,"
+                       f"100,100,0,0,{effect},{alignment},{left},{right},{round(vertical * ratio)},1\n")
+        file.write("\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n")
+        if brand.show_title:
+            title_cap = int((1080 - brand.margin_left - brand.margin_right) / (brand.title_size * 0.60))
+            parts = list(split_long(Token(0, 1, clip.title), title_cap))[:2]
+            title = r"\N".join(ass_text(part.text.strip()) for part in parts)
+            file.write(f"Dialogue: 0,0:00:00.00,{clock(min(3, clip.end - clip.start), True)},Title,,0,0,0,,{title}\n")
+        emphasis = brand.keywords or [tag.lstrip("#") for tag in clip.hashtags]
+        for cue in cues:
+            parts = []
+            for line in cue.lines:
+                marked = accented(line, emphasis, brand)
+                if marked == ass_text(line) and not brand.keywords:
+                    marked = accented(line, keywords(line), brand)
+                parts.append(marked)
+            value = r"\N".join(parts)
+            file.write(f"Dialogue: 0,{clock(cue.start, True)},{clock(cue.end, True)},Caption,,0,0,0,,{value}\n")
+    return len(cues)
