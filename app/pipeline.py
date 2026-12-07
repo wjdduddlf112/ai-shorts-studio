@@ -151,6 +151,7 @@ class Pipeline:
         json_write(target / "transcript.json", transcript.model_dump(mode="json"))
         report["transcription"] = {"model": transcript.model, "device": transcript.device,
                                    "compute_type": transcript.compute_type, "cache_hit": cached,
+                                   "cuda_fallback_reason": transcript.cuda_fallback_reason,
                                    "segment_count": len(transcript.segments)}
         clips, review = discover(transcript, self.settings, self.hw)
         report["highlights"] = review | {

@@ -5,103 +5,132 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-
-function Update-ToolPath {
-    $machine = [Environment]::GetEnvironmentVariable('Path', 'Machine')
-    $user = [Environment]::GetEnvironmentVariable('Path', 'User')
-    $env:Path = "$env:Path;$machine;$user"
-    @(
-        "$env:LOCALAPPDATA\Microsoft\WinGet\Links",
-        "$env:LOCALAPPDATA\Programs\Python\Launcher",
-        "$env:LOCALAPPDATA\Programs\Python\Python311",
-        "$env:LOCALAPPDATA\Programs\Ollama",
-        "$env:ProgramFiles\Ollama"
-    ) | Where-Object { Test-Path -LiteralPath $_ } | ForEach-Object { $env:Path += ";$_" }
-}
+. (Join-Path $PSScriptRoot 'windows-common.ps1')
 
 function Install-Tool([string]$PackageId) {
-    if (-not (Get-Command winget -ErrorAction SilentlyContinue)) {
-        throw "Install $PackageId and add the executable to PATH, or install Windows App Installer to enable winget."
+    $winget = Get-StudioApplication 'winget.exe'
+    if (-not $winget) {
+        throw "Install $PackageId and add it to PATH, or install Windows App Installer to enable winget."
     }
-    & winget install --id $PackageId --exact --source winget --accept-source-agreements --accept-package-agreements
+    & $winget.Source install --id $PackageId --exact --source winget --accept-source-agreements --accept-package-agreements
     if ($LASTEXITCODE -ne 0) { throw "winget failed for $PackageId (exit $LASTEXITCODE)." }
-    Update-ToolPath
+    Update-StudioPath
 }
 
-function Find-Python311 {
-    $launcher = Get-Command py.exe -ErrorAction SilentlyContinue
-    if ($launcher) {
-        try {
-            $path = & $launcher.Source -3.11 -c 'import sys; print(sys.executable)' 2>$null
-            if ($LASTEXITCODE -eq 0 -and $path) { return $path }
-        } catch { }
-    }
-    foreach ($name in @('python3.11.exe', 'python.exe')) {
-        $candidate = Get-Command $name -ErrorAction SilentlyContinue
-        if ($candidate) {
-            $version = & $candidate.Source --version 2>$null
-            if ($LASTEXITCODE -eq 0 -and $version -match '^Python 3\.11\.') { return $candidate.Source }
+function Get-Python311Path([string]$Executable, [string[]]$LauncherArgs = @()) {
+    $probe = "import sys, sysconfig; print(sys.executable if sys.version_info[:2] == (3, 11) and sysconfig.get_platform() == 'win-amd64' else '')"
+    try {
+        $found = & $Executable @LauncherArgs -X utf8 -c $probe 2>$null
+        if ($LASTEXITCODE -eq 0 -and $found -and (Test-Path -LiteralPath $found -PathType Leaf)) {
+            return $found
         }
     }
-    $typical = "$env:LOCALAPPDATA\Programs\Python\Python311\python.exe"
-    if (Test-Path -LiteralPath $typical) { return $typical }
+    catch {
+        # Missing Launcher versions and Windows Store aliases can exit with stderr.
+    }
     return $null
 }
 
-Push-Location (Split-Path -Parent $PSScriptRoot)
-try {
-    Update-ToolPath
-    $python311 = Find-Python311
-    if (-not $python311) {
-        Install-Tool 'Python.Python.3.11'
-        $python311 = Find-Python311
-        if (-not $python311) { throw 'Python 3.11 is missing after installation. Open a new PowerShell and retry.' }
+function Find-Python311 {
+    $launcher = Get-StudioApplication 'py.exe'
+    if ($launcher) {
+        $path = Get-Python311Path $launcher.Source @('-3.11-64')
+        if ($path) { return $path }
     }
-    if (-not (Get-Command ffmpeg -ErrorAction SilentlyContinue) -or
-        -not (Get-Command ffprobe -ErrorAction SilentlyContinue)) {
+    $candidates = @(
+        Get-StudioApplication 'python3.11.exe'
+        Get-StudioApplication 'python.exe'
+    )
+    foreach ($candidate in $candidates) {
+        if ($candidate) {
+            $path = Get-Python311Path $candidate.Source
+            if ($path) { return $path }
+        }
+    }
+    return $null
+}
+
+function Test-Ollama([string]$Url) {
+    try {
+        $response = Invoke-RestMethod -Uri "$Url/api/tags" -TimeoutSec 2 -MaximumRedirection 0
+        return ($response.PSObject.Properties.Name -contains 'models')
+    }
+    catch { return $false }
+}
+
+$project = Split-Path -LiteralPath $PSScriptRoot
+Push-Location -LiteralPath $project
+$previousOllamaHost = $env:OLLAMA_HOST
+$previousOllamaCloud = $env:OLLAMA_NO_CLOUD
+try {
+    Update-StudioPath
+    [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+    $candidateVenv = Join-Path $project '.venv'
+    if (-not (Test-Path -LiteralPath $candidateVenv)) {
+        $python311 = Find-Python311
+        if (-not $python311) {
+            Install-Tool 'Python.Python.3.11'
+            $python311 = Find-Python311
+        }
+        if (-not $python311) {
+            throw 'Python 3.11 x64 is missing. Check PATH and reopen PowerShell before retrying.'
+        }
+        & $python311 -m venv $candidateVenv
+        if ($LASTEXITCODE -ne 0) { throw 'Could not create .venv. Move the incomplete directory aside before retrying.' }
+    }
+    $python = Get-StudioPython $project
+    if (-not (Get-Python311Path $python) -or -not (Test-Path -LiteralPath (Join-Path $candidateVenv 'pyvenv.cfg') -PathType Leaf)) {
+        throw 'The existing .venv is broken or uses the wrong Python. Move it aside and rerun setup.'
+    }
+
+    if (-not (Get-StudioApplication 'ffmpeg.exe') -or -not (Get-StudioApplication 'ffprobe.exe')) {
         Install-Tool 'Gyan.FFmpeg'
     }
-    if (-not $WithoutOllama -and -not (Get-Command ollama -ErrorAction SilentlyContinue)) {
-        Install-Tool 'Ollama.Ollama'
-    }
-    if (-not (Test-Path -LiteralPath '.venv\Scripts\python.exe')) {
-        & $python311 -m venv .venv
-        if ($LASTEXITCODE -ne 0) { throw 'Could not create the Python virtual environment.' }
-    }
-    $python = (Resolve-Path '.venv\Scripts\python.exe').Path
-    & $python -m pip install -r requirements.txt
-    if ($LASTEXITCODE -ne 0) { throw 'Could not install Python dependencies.' }
 
-    $env:PYTHONUTF8 = '1'
-    $OutputEncoding = [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+    & $python -m pip install --only-binary=:all: -r (Join-Path $project 'requirements.txt')
+    if ($LASTEXITCODE -ne 0) { throw 'Could not install Python wheels. Check pip output and internet access.' }
+    & $python -m pip check
+    if ($LASTEXITCODE -ne 0) { throw 'Python dependency check failed.' }
+    & $python -c 'import av, cv2, ctranslate2, faster_whisper, onnxruntime'
+    if ($LASTEXITCODE -ne 0) {
+        throw 'Could not load Python runtime libraries. Check the error above and install Microsoft Visual C++ Redistributable x64 if required.'
+    }
+
+    $doctorJson = & $python -m app.main doctor
+    $doctorExit = $LASTEXITCODE
+    $doctorJson | Write-Output
+    if ($doctorExit -ne 0) { throw 'FFmpeg and FFprobe must be on PATH with the ass filter and libx264 encoder.' }
+    $doctor = ($doctorJson | Out-String | ConvertFrom-Json)
+    if (-not $doctor.korean_font) { Write-Warning 'Install a Korean font, such as Malgun Gothic, before rendering.' }
+
     if (-not $WithoutOllama) {
-        $ollama = Get-Command ollama -ErrorAction SilentlyContinue
+        if (-not (Get-StudioApplication 'ollama.exe')) { Install-Tool 'Ollama.Ollama' }
+        $ollama = Get-StudioApplication 'ollama.exe'
         if (-not $ollama) { throw 'Ollama is missing from PATH. Open a new PowerShell and retry.' }
-        try { $null = Invoke-RestMethod 'http://127.0.0.1:11434/api/tags' -TimeoutSec 2 }
-        catch {
-            $env:OLLAMA_NO_CLOUD = '1'
-            $env:OLLAMA_HOST = '127.0.0.1:11434'
+        $env:OLLAMA_HOST = $doctor.ollama_url
+        $env:OLLAMA_NO_CLOUD = '1'
+        if (-not $doctor.ollama_running -and -not (Test-Ollama $doctor.ollama_url)) {
             Start-Process -FilePath $ollama.Source -ArgumentList 'serve' -WindowStyle Hidden
             for ($attempt = 0; $attempt -lt 20; $attempt++) {
                 Start-Sleep -Seconds 1
-                try { $null = Invoke-RestMethod 'http://127.0.0.1:11434/api/tags' -TimeoutSec 2; break }
-                catch { if ($attempt -eq 19) { throw 'Local Ollama did not start on port 11434.' } }
+                if (Test-Ollama $doctor.ollama_url) { break }
+                if ($attempt -eq 19) { throw "Local Ollama did not start at $($doctor.ollama_url)." }
             }
         }
     }
 
-    $doctor = & $python -m app.main doctor
-    if ($LASTEXITCODE -ne 0) { throw "FFmpeg, FFprobe, libass and libx264 are required. Doctor output: $doctor" }
-    $doctor | Write-Output
     if (-not $SkipModelDownloads) {
         & $python -m app.main prepare
         if ($LASTEXITCODE -ne 0) { throw 'Could not prepare Faster-Whisper.' }
         if (-not $WithoutOllama) {
-            $model = ($doctor | Out-String | ConvertFrom-Json).suggested_ollama_model
-            & $ollama.Source pull $model
-            if ($LASTEXITCODE -ne 0) { throw "Could not download $model." }
+            & $ollama.Source pull $doctor.suggested_ollama_model
+            if ($LASTEXITCODE -ne 0) { throw "Could not download $($doctor.suggested_ollama_model)." }
         }
     }
     Write-Host 'Setup complete. Run scripts\run.ps1 or scripts\watch.ps1.'
 }
-finally { Pop-Location }
+finally {
+    $env:OLLAMA_HOST = $previousOllamaHost
+    $env:OLLAMA_NO_CLOUD = $previousOllamaCloud
+    Pop-Location
+}

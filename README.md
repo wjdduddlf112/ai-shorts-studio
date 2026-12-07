@@ -1,6 +1,6 @@
 # AI Shorts Studio
 
-한국어 롱폼 동영상에서 독립적으로 볼 수 있는 구간을 골라 세로 MP4와 한국어 자막을 만드는 로컬 CLI입니다. Windows 10/11과 Python 3.11을 기준으로 구성했습니다. 동영상과 대본은 로컬에서 처리합니다. 의존성과 모델을 처음 받을 때 인터넷 연결이 필요하며, 실행에 유료 AI API 키는 필요하지 않습니다.
+한국어 롱폼 동영상에서 독립적으로 볼 수 있는 구간을 골라 세로 MP4와 한국어 자막을 만드는 로컬 CLI입니다. Windows 10/11 x64와 Python 3.11 x64를 기준으로 구성했습니다. 동영상과 대본은 로컬에서 처리합니다. 의존성과 모델을 처음 받을 때 인터넷 연결이 필요하며, 실행에 유료 AI API 키는 필요하지 않습니다.
 
 ## Windows 설치
 
@@ -10,19 +10,18 @@ PowerShell에서 프로젝트 폴더로 이동한 뒤 실행합니다.
 powershell -ExecutionPolicy Bypass -File scripts/setup.ps1
 ```
 
-설치 스크립트는 Python 3.11, FFmpeg·FFprobe, Ollama를 확인합니다. 빠진 도구는 Windows App Installer의 `winget`으로 설치합니다. 수동 설치 시 Python Launcher(`py`), FFmpeg와 FFprobe, Ollama를 PATH에 추가한 뒤 다시 실행합니다. FFmpeg 빌드에 `ass` 필터와 `libx264` 인코더가 있어야 합니다. 한글 폰트에는 Windows 기본 맑은 고딕이나 Noto Sans CJK KR을 사용할 수 있습니다.
+설치 스크립트는 Python 3.11 x64, FFmpeg·FFprobe, Ollama를 확인합니다. 빠진 도구는 Windows App Installer의 `winget`으로 설치합니다. 수동 설치 시 Python Launcher(`py`), FFmpeg와 FFprobe, Ollama를 PATH에 추가한 뒤 다시 실행합니다. FFmpeg 빌드에 `ass` 필터와 `libx264` 인코더가 있어야 합니다. 한글 폰트에는 Windows 기본 맑은 고딕이나 Noto Sans CJK KR을 사용할 수 있습니다.
 
-스크립트는 `.venv`를 만들고 선택된 Whisper와 Qwen 가중치를 받습니다. 설치만 하려면 `-SkipModelDownloads`, 규칙 기반 편집으로 시작하려면 `-WithoutOllama`를 붙입니다. 후자의 경우 Whisper는 정상적으로 준비됩니다.
+스크립트는 프로젝트의 `.venv`에 버전을 고정한 주요 패키지의 바이너리 휠을 설치하고, 의존성 검사와 네이티브 라이브러리 로드 확인을 실행합니다. `-SkipModelDownloads`는 Whisper와 Qwen 모델 다운로드를 생략합니다. `-WithoutOllama`는 Ollama 설치·시작과 Qwen 다운로드를 생략합니다. Ollama가 이미 실행 중인 환경에서 규칙 기반 처리만 하려면 설정 파일의 `highlights.mode`를 `rules`로 지정합니다.
 
 ```powershell
-.\.venv\Scripts\Activate.ps1
-python -m app.main doctor
-python -m app.main process "input/sample.mp4"
-python -m app.main process "input"
-python -m app.main watch
+.\.venv\Scripts\python.exe -m app.main doctor
+.\.venv\Scripts\python.exe -m app.main process "input/sample.mp4"
+.\.venv\Scripts\python.exe -m app.main process "input"
+.\.venv\Scripts\python.exe -m app.main watch
 ```
 
-가상환경 활성화 없이 아래 래퍼를 사용할 수 있습니다. `run.ps1`에는 파일이나 폴더를 넘깁니다. 배치 처리에는 해당 폴더 바로 아래의 동영상이 포함됩니다.
+아래 래퍼는 새 PowerShell 창에서도 Windows의 사용자 및 시스템 PATH를 읽어 실행 파일을 찾습니다. `run.ps1`에는 파일이나 폴더를 넘깁니다. 상대 입력 경로는 명령을 실행한 폴더 기준입니다. 공백이나 한글이 들어간 경로는 따옴표로 감쌉니다. 배치 처리에는 해당 폴더 바로 아래의 동영상이 포함됩니다.
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File scripts/run.ps1 "input/sample.mp4"
@@ -30,6 +29,18 @@ powershell -ExecutionPolicy Bypass -File scripts/watch.ps1
 ```
 
 MP4, MOV, MKV, M4V, WebM, AVI를 입력할 수 있습니다. 파일 형식별 디코딩 범위는 설치된 FFmpeg 빌드에 따릅니다. 음성 트랙이 여러 개면 기본 트랙을 사용하고, 기본 트랙 표시가 없으면 첫 번째 트랙을 사용합니다.
+
+### Windows 문제 해결
+
+| 증상 | 확인 및 조치 |
+| --- | --- |
+| Python 3.11 x64를 찾을 수 없음 | `py -0p`로 설치된 버전과 경로를 확인합니다. Microsoft Store 별칭이 먼저 선택되면 Python 3.11 x64와 Python Launcher를 설치한 뒤 새 PowerShell을 엽니다. |
+| `.venv`가 깨졌거나 다른 Python으로 만들어짐 | 프로젝트를 옮겼거나 기본 Python이 바뀌었다면 기존 `.venv`의 이름을 바꾸고 `scripts/setup.ps1`을 다시 실행합니다. |
+| 네이티브 라이브러리 또는 DLL 로드 오류 | Windows 10/11 x64와 Python 3.11 x64인지 확인하고 Microsoft Visual C++ Redistributable x64를 설치합니다. `winget install --id Microsoft.VCRedist.2015+.x64 --exact`를 사용할 수 있습니다. |
+| FFmpeg가 설치됐지만 찾지 못하거나 렌더링이 실패함 | `where.exe ffmpeg`, `where.exe ffprobe`와 `doctor`의 `ffmpeg_path`, `ffprobe_path`를 비교합니다. Gyan FFmpeg처럼 `ass`와 `libx264`가 포함된 빌드의 `bin`을 PATH 앞쪽에 두고 새 PowerShell을 엽니다. |
+| Ollama 또는 Qwen 다운로드 오류 | `doctor`의 `ollama_url`과 `ollama_running`을 확인합니다. 기본 주소에서 로컬 서버를 시작한 뒤 `ollama pull qwen2.5:1.5b`를 실행합니다. 설치만 마치려면 `-SkipModelDownloads` 또는 `-WithoutOllama`를 사용합니다. |
+| 한글 자막이 깨지거나 렌더링할 폰트가 없음 | `doctor`의 `korean_font`를 확인합니다. 맑은 고딕 또는 Noto Sans CJK KR을 설치하고 필요하면 `config/brand.yaml`에 폰트 이름을 지정합니다. |
+| 처리 실패 | `logs/studio.log`, `logs/jobs/`에서 원인을 확인합니다. 원인을 해결한 뒤 같은 `process` 명령을 재실행합니다. |
 
 ### Linux에서 개발 및 테스트
 
@@ -51,7 +62,7 @@ LLM을 사용하려면 별도 터미널에서 `ollama serve`를 시작하고, `o
 기본 처리 설정은 `config/default.yaml`, 제목·자막·로고 디자인은 `config/brand.yaml`입니다. 상대 경로는 프로젝트 루트를 기준으로 해석합니다. 별도 설정을 선택할 때는 서브명령 앞에 옵션을 둡니다.
 
 ```powershell
-python -m app.main --config config/custom.yaml --brand config/brand.yaml process "input/sample.mp4"
+.\.venv\Scripts\python.exe -m app.main --config config/custom.yaml --brand config/brand.yaml process "input/sample.mp4"
 ```
 
 | 설정 | 기본 동작 |
@@ -65,7 +76,15 @@ python -m app.main --config config/custom.yaml --brand config/brand.yaml process
 | `brand` | 기본은 흰 자막, 파란 키워드, 어두운 외곽선, 2줄 이내입니다. 폰트, 글자 크기, 색, 위치, 강조 단어, 상단 제목과 로고를 조정할 수 있습니다. `font_dir`을 사용하면 포함할 TTF·OTF·TTC를 지정할 수 있습니다. |
 | `watch` | 기본적으로 2초마다 입력 폴더를 확인합니다. 파일 크기와 수정 시간이 15초 동안 유지되면 시작하며, Windows에서는 쓰기 핸들이 열려 있는지도 확인합니다. |
 
-Whisper 모델명을 `small`이나 `medium`처럼 명시하거나, 이미 받은 CTranslate2 모델 폴더의 절대 경로 또는 `models/…` 경로를 지정할 수 있습니다. 로컬 캐시를 먼저 확인합니다. `doctor`의 CUDA 표시는 CTranslate2의 장치 감지 결과입니다. Windows에서 NVIDIA GPU를 사용하려면 설치한 CTranslate2 버전에 맞는 NVIDIA 드라이버, CUDA 및 cuDNN 런타임이 PATH에서 로드되어야 합니다. GPU가 감지돼도 런타임이 맞지 않으면 CPU로 재시도합니다.
+Whisper 모델명을 `small`이나 `medium`처럼 명시하거나, 이미 받은 CTranslate2 모델 폴더의 절대 경로 또는 `models/…` 경로를 지정할 수 있습니다. 로컬 캐시를 먼저 확인합니다. 여러 NVIDIA 카드가 있으면 자동 모델 선택에서 감지한 카드의 최소 VRAM을 사용합니다.
+
+### CUDA 진단과 CPU 전환
+
+GPU를 사용하려면 CUDA 12.8을 지원하는 NVIDIA 드라이버와 CUDA 12용 cuBLAS가 필요합니다. 현재 고정한 CTranslate2 4.9.2의 Windows x64 휠은 CUDA 12.8로 빌드되며 cuDNN을 링크하지 않습니다. `CUDA_PATH\bin` 또는 PATH에서 `cublas64_12.dll`을 찾을 수 있어야 합니다. CUDA 12.8과 지원 드라이버 버전은 NVIDIA 릴리스 노트를 참고하세요. [CTranslate2 Windows 휠 빌드 설정](https://github.com/OpenNMT/CTranslate2/blob/v4.9.2/python/tools/prepare_build_environment_windows.sh) · [CUDA 12.8 릴리스 노트](https://docs.nvidia.com/cuda/archive/12.8.1/cuda-toolkit-release-notes/index.html)
+
+- `nvidia-smi`는 GPU와 드라이버를 확인합니다. `doctor`는 별도 프로세스에서 CTranslate2의 장치 수, GPU 0의 연산 형식, cuBLAS 컨텍스트 초기화를 확인합니다. `cuda_visible`은 장치 감지 여부이며, `cuda.compute_type`과 `cuda.detail`에 런타임 검사 결과가 나옵니다.
+- 런타임 검사를 통과하지 못하면 CPU int8을 사용합니다. CUDA 모델 초기화나 음성 디코딩 중 CUDA 예외가 발생하면 같은 모델을 CPU int8로 한 번 재시도합니다. 이유는 로그와 대본·처리 보고서의 `cuda_fallback_reason`에서 확인할 수 있습니다.
+- GPU와 CPU를 재검증하려면 이전 음성 인식 캐시가 없는 새 입력을 사용하세요. `--force`는 렌더링을 다시 실행하며 호환되는 대본 캐시를 재사용합니다. CPU를 지정하려면 `whisper.device: cpu`를 사용하세요.
 
 ## 하이라이트와 자막
 
@@ -101,5 +120,7 @@ short_01.ass
 자동화 테스트는 FFmpeg로 생성한 영상과 한국어 가상 대본으로 레이아웃별 렌더링, 해상도·코덱, 자막 시간, 폴더 안정성, 중복 감지 및 오류 기록을 재현합니다. 이 테스트는 음성 인식 모델을 실행하지 않습니다.
 
 별도 종단 간 실행에서는 공개 한국어 녹음과 화면 공유 강의로 Faster-Whisper, 로컬 Qwen 및 1080×1920 렌더링을 실행했습니다. 실제 얼굴이 있는 공개 영상으로 Face Focus도 검증했습니다. 이 빌드의 검증 환경은 Debian CPU입니다. Windows에서는 PowerShell 설치와 CUDA의 실기 검증이 남아 있습니다. 사용자의 발표·화면 공유·PIP 원본에 대한 편집 품질 검증이 남아 있습니다.
+
+Phase 1.1은 Linux에서 기존 합성 영상 테스트를 재실행하고, CUDA 장치는 감지되지만 cuBLAS를 로드할 수 없는 경우와 추론 도중 CPU로 전환하는 경우를 모의 테스트했습니다. PowerShell 스크립트 구문, 공백·한글이 포함된 경로 전달, Windows x64용 Python 휠 해석을 확인했습니다. Windows의 실제 WinGet 설치, DLL 로드 및 NVIDIA GPU에서의 추론은 실기 확인이 필요합니다.
 
 장시간 원본에서의 인식 정확도, 촬영 환경에 따른 자동 얼굴 감지, 문맥을 이해하는 제목의 품질은 후속 검증 대상입니다. 이 버전에는 CLI와 폴더 감시를 포함합니다. 계정, 웹 UI, 클라우드 서버, 소셜 자동 게시 및 조회수 분석은 후속 범위입니다.

@@ -50,13 +50,16 @@ class Transcriber:
         self.hardware = hardware
         self.engine = None
         self.model, self.device, self.compute = whisper_profile(settings, hardware)
+        self.cuda_fallback_reason = (
+            hardware.cuda.detail if settings.whisper.device == "cuda" and self.device == "cpu" else None
+        )
 
-    def _infer(self, wav: Path, duration: float) -> Transcript:
+    def _infer(self, wav: Path, duration: float, model_dir: str) -> Transcript:
         from faster_whisper import WhisperModel
 
         if self.engine is None:
             self.engine = WhisperModel(
-                prepare_model(self.model, self.settings.paths.models), device=self.device,
+                model_dir, device=self.device,
                 compute_type=self.compute, local_files_only=True,
                 cpu_threads=self.settings.whisper.cpu_threads or min(8, self.hardware.logical_cpus),
             )
@@ -80,6 +83,7 @@ class Transcriber:
                                     no_speech_prob=min(1, max(0, raw.no_speech_prob))))
         return Transcript(language=info.language, language_probability=info.language_probability,
                           model=self.model, device=self.device, compute_type=self.compute,
+                          cuda_fallback_reason=self.cuda_fallback_reason,
                           source_duration=duration, duration_after_vad=info.duration_after_vad,
                           segments=segments)
 
@@ -104,19 +108,23 @@ class Transcriber:
         with TemporaryDirectory(prefix="audio-", dir=cache.parent) as temporary:
             wav = Path(temporary) / "speech.wav"
             extract_audio(source, wav, info)
+            model_dir = prepare_model(self.model, self.settings.paths.models) if self.engine is None else ""
             try:
-                result = self._infer(wav, info.duration)
+                result = self._infer(wav, info.duration, model_dir)
             except (RuntimeError, OSError) as exc:
                 if self.device == "cpu":
                     raise
-                LOGGER.warning("CUDA Whisper failed. Retrying with CPU int8: %s", exc)
+                self.cuda_fallback_reason = f"{type(exc).__name__}: {exc}"
+                LOGGER.warning("CUDA Whisper failed. Retrying with CPU int8: %s", self.cuda_fallback_reason)
                 self.engine = None
                 self.device, self.compute = "cpu", "int8"
-                result = self._infer(wav, info.duration)
+                result = None
             finally:
                 if self.device == "cuda":
                     # Free GPU memory before Ollama evaluates the transcript.
                     self.engine = None
+            if result is None:
+                result = self._infer(wav, info.duration, model_dir)
         if digest_file(source) != source_hash:
             raise RuntimeError("Source changed during transcription. Retry after the copy is complete.")
         json_write(cache, result.model_dump(mode="json"))

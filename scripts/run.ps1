@@ -6,13 +6,17 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-$resolved = (Resolve-Path -LiteralPath $InputPath).Path
-Push-Location (Split-Path -Parent $PSScriptRoot)
+. (Join-Path $PSScriptRoot 'windows-common.ps1')
+
+$resolved = (Resolve-Path -LiteralPath $InputPath).ProviderPath
+$project = Split-Path -LiteralPath $PSScriptRoot
+Push-Location -LiteralPath $project
 try {
-    if (-not (Test-Path -LiteralPath '.venv\Scripts\python.exe')) { throw 'Run scripts\setup.ps1 first.' }
+    Update-StudioPath
+    $python = Get-StudioPython $project
     $arguments = @('-m', 'app.main', 'process', $resolved)
     if ($Force) { $arguments += '--force' }
-    & '.venv\Scripts\python.exe' @arguments
+    & $python @arguments
     exit $LASTEXITCODE
 }
 finally { Pop-Location }

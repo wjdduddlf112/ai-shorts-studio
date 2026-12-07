@@ -8,6 +8,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 
 from app.config import Settings
+from app.cuda import CudaStatus, probe_cuda
 from app.media import MediaError, command
 from app.validation import number
 
@@ -17,7 +18,7 @@ LOGGER = logging.getLogger(__name__)
 def optional_command(args: list[str]) -> str:
     try:
         return command(args, timeout=8).strip()
-    except (MediaError, subprocess.TimeoutExpired):
+    except (MediaError, OSError, subprocess.TimeoutExpired):
         return ""
 
 
@@ -29,7 +30,7 @@ def windows_hardware() -> dict:
            "[pscustomobject]@{cpu=$p.Name; ram=$c.TotalPhysicalMemory; gpus=$g} | ConvertTo-Json -Compress")
     result = optional_command(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", cmd])
     try:
-        return json.loads(result)
+        return json.loads(result.lstrip("\ufeff"))
     except ValueError:
         return {}
 
@@ -79,6 +80,7 @@ class Hardware:
     libass: bool
     libx264: bool
     cuda_visible: bool
+    cuda: CudaStatus
     ollama: str | None
     ollama_running: bool
     ollama_models: list[str]
@@ -96,12 +98,7 @@ def inspect(workspace: Path, ollama_url: str) -> Hardware:
               for line in result.splitlines() if "," in line]
     if nvidia:
         gpus = nvidia + [item for item in gpus if "nvidia" not in item["name"].lower()]
-    try:
-        import ctranslate2
-
-        cuda = ctranslate2.get_cuda_device_count() > 0 and bool(ctranslate2.get_supported_compute_types("cuda"))
-    except (ImportError, OSError, RuntimeError, ValueError):
-        cuda = False
+    cuda = probe_cuda()
     installed = Ollama(ollama_url).installed()
     filters = optional_command(["ffmpeg", "-hide_banner", "-filters"])
     encoders = optional_command(["ffmpeg", "-hide_banner", "-encoders"])
@@ -109,27 +106,29 @@ def inspect(workspace: Path, ollama_url: str) -> Hardware:
     ffprobe = optional_command(["ffprobe", "-version"]).splitlines()
     return Hardware(
         os=platform.platform(), cpu=cpu, logical_cpus=available_threads(), ram_gib=round(ram / 2**30, 2),
-        gpus=gpus, vram_mib=nvidia[0]["vram_mib"] if nvidia else 0,
+        # CUDA and nvidia-smi can enumerate multiple cards in different orders.
+        gpus=gpus, vram_mib=min((gpu["vram_mib"] for gpu in nvidia), default=0),
         disk_free_gib=round(shutil.disk_usage(workspace).free / 2**30, 2),
         python=platform.python_version(), ffmpeg=ffmpeg[0] if ffmpeg else None,
         ffprobe=ffprobe[0] if ffprobe else None, libass=" ass " in filters, libx264=" libx264 " in encoders,
-        cuda_visible=cuda, ollama=shutil.which("ollama"), ollama_running=installed is not None,
+        cuda_visible=cuda.devices > 0, cuda=cuda,
+        ollama=shutil.which("ollama"), ollama_running=installed is not None,
         ollama_models=installed or [],
     )
 
 
 def whisper_profile(settings: Settings, hardware: Hardware) -> tuple[str, str, str]:
     conf = settings.whisper
-    cuda = conf.device != "cpu" and hardware.cuda_visible
-    if conf.device == "cuda" and not cuda:
-        LOGGER.warning("CUDA unavailable. Using CPU int8.")
+    compute = hardware.cuda.compute_type if conf.device != "cpu" else None
+    if conf.device == "cuda" and not compute:
+        LOGGER.warning("CUDA unavailable. Using CPU int8: %s", hardware.cuda.detail)
     model = conf.model
     if model == "auto":
-        if cuda:
+        if compute:
             model = "medium" if hardware.vram_mib >= 8000 else "small"
         else:
             model = "small" if hardware.ram_gib >= 8 else "base"
-    return model, "cuda" if cuda else "cpu", "int8_float16" if cuda else "int8"
+    return (model, "cuda", compute) if compute else (model, "cpu", "int8")
 
 
 def ollama_profile(settings: Settings, hardware: Hardware) -> str:

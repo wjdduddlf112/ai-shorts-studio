@@ -2,12 +2,16 @@
 param([switch]$Once)
 
 $ErrorActionPreference = 'Stop'
-Push-Location (Split-Path -Parent $PSScriptRoot)
+. (Join-Path $PSScriptRoot 'windows-common.ps1')
+
+$project = Split-Path -LiteralPath $PSScriptRoot
+Push-Location -LiteralPath $project
 try {
-    if (-not (Test-Path -LiteralPath '.venv\Scripts\python.exe')) { throw 'Run scripts\setup.ps1 first.' }
+    Update-StudioPath
+    $python = Get-StudioPython $project
     $arguments = @('-m', 'app.main', 'watch')
     if ($Once) { $arguments += '--once' }
-    & '.venv\Scripts\python.exe' @arguments
+    & $python @arguments
     exit $LASTEXITCODE
 }
 finally { Pop-Location }

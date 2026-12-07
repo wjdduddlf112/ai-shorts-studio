@@ -2,6 +2,7 @@ import argparse
 import json
 import logging
 import os
+import shutil
 import sys
 from pathlib import Path
 
@@ -48,6 +49,8 @@ def main(argv=None) -> int:
             info = hardware.data()
             info.update(whisper={"model": model, "device": device, "compute_type": compute},
                         suggested_ollama_model=ollama_profile(settings, hardware),
+                        ollama_url=settings.highlights.ollama_url,
+                        ffmpeg_path=shutil.which("ffmpeg"), ffprobe_path=shutil.which("ffprobe"),
                         korean_font=font_name(settings.brand))
             emit(info)
             return int(not all((hardware.ffmpeg, hardware.ffprobe, hardware.libass, hardware.libx264)))
