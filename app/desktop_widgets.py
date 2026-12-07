@@ -1,0 +1,501 @@
+"""PySide6 preview and clip editor widgets."""
+
+from pathlib import Path
+
+from PySide6.QtCore import QPoint, QRect, Qt, QUrl, Signal
+from PySide6.QtGui import QColor, QImage, QPainter, QPolygon
+from PySide6.QtMultimedia import QAudioOutput, QMediaDevices, QMediaPlayer, QVideoSink
+from PySide6.QtWidgets import (
+    QAbstractItemView, QCheckBox, QColorDialog, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox,
+    QFormLayout, QFrame, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QPushButton, QSlider, QSpinBox,
+    QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
+)
+
+from app.config import Settings
+from app.editing import Edit
+
+LAYOUTS = {"auto": "자동 선택", "face_focus": "얼굴 중심", "presentation": "슬라이드 + PIP",
+           "original_fit": "원본 비율 유지"}
+
+STYLE = """
+QMainWindow, QDialog { background: #10141c; color: #e7ecf4; }
+QWidget { color: #e7ecf4; }
+QFrame#header { background: #151b25; border-bottom: 1px solid #282f3c; }
+QFrame#panel { background: #171d27; border: 1px solid #293241; border-radius: 12px; }
+QFrame#footer { background: #171d27; border: 1px solid #293241; border-radius: 10px; }
+QFrame[role="divider"] { background: #2b3544; border: 0; max-height: 1px; }
+QLabel[role="appName"] { font-size: 21px; font-weight: 700; }
+QLabel[role="title"] { font-size: 16px; font-weight: 700; }
+QLabel[role="muted"] { color: #a9b5c7; font-size: 12px; }
+QLabel[role="info"] { color: #78e3cc; font-size: 12px; }
+QLabel[role="error"] { color: #ffaaa4; font-size: 12px; }
+QLabel#dropZone { border: 1px dashed #45576c; border-radius: 8px; background: #192330;
+                  color: #c0ccdd; padding: 10px; font-size: 12px; }
+QPushButton { background: #222c3a; color: #e9eff9; padding: 6px 10px; min-height: 21px;
+              border: 1px solid #344155; border-radius: 7px; font-weight: 600; }
+QPushButton:hover { background: #2e3d50; border-color: #526981; }
+QPushButton:focus { border-color: #5adeca; }
+QPushButton:checked { background: #134b45; border-color: #349988; color: #b3fff1; }
+QPushButton:disabled { color: #8793a6; background: #202733; border-color: #354053; }
+QPushButton[primary="true"] { background: #53d7bc; border: 1px solid #53d7bc; color: #09251e; }
+QPushButton[primary="true"]:hover { background: #79ecd5; }
+QPushButton[primary="true"]:disabled { background: #293d3e; border-color: #2f4a49; color: #96b5b2; }
+QLineEdit, QComboBox, QDoubleSpinBox, QSpinBox { background: #101722; padding: 6px 8px;
+       min-height: 20px; border: 1px solid #354258; border-radius: 6px; selection-background-color: #1b7064; }
+QLineEdit:focus, QComboBox:focus, QDoubleSpinBox:focus, QSpinBox:focus { border: 1px solid #53d7bc; }
+QComboBox::drop-down { width: 24px; }
+QAbstractItemView { background: #121923; selection-background-color: #254541; color: #e7ecf4;
+                    selection-color: #e7fff7; outline: 0; border: 1px solid #2b3647; border-radius: 6px; }
+QListWidget::item { padding: 8px; border-bottom: 1px solid #26313f; }
+QListWidget::item:hover { background: #273446; }
+QListWidget::item:selected { background: #254541; border-left: 2px solid #53d7bc; }
+QTableView { gridline-color: #283444; background-color: #111923; alternate-background-color: #192331; }
+QHeaderView::section { background: #253142; color: #d2ddeb; border: 0; padding: 7px 6px; font-size: 12px; }
+QScrollBar { background: #111923; margin: 0; }
+QScrollBar:vertical { width: 9px; }
+QScrollBar:horizontal { height: 9px; }
+QScrollBar::handle { background: #445364; border-radius: 4px; min-height: 26px; min-width: 26px; }
+QScrollBar::add-line, QScrollBar::sub-line { height: 0; width: 0; }
+QScrollBar::add-page, QScrollBar::sub-page { background: none; }
+QSlider::groove:horizontal { height: 4px; background: #344255; border-radius: 2px; }
+QSlider::sub-page:horizontal { background: #53d7bc; border-radius: 2px; }
+QSlider::handle:horizontal { background: #75ead4; width: 12px; height: 12px; margin: -4px 0; border-radius: 6px; }
+QProgressBar { background: #233041; color: #e3fdf7; border: 0; border-radius: 4px;
+               text-align: center; height: 12px; font-size: 10px; }
+QProgressBar::chunk { background: #248d7c; border-radius: 4px; }
+QToolTip { color: #f1f6ff; background: #263648; border: 1px solid #53677d; padding: 5px; }
+"""
+
+
+def label(value: str, role: str = "") -> QLabel:
+    widget = QLabel(value)
+    widget.setProperty("role", role)
+    widget.setTextFormat(Qt.TextFormat.PlainText)
+    return widget
+
+
+def button(title: str, primary: bool = False) -> QPushButton:
+    widget = QPushButton(title)
+    widget.setProperty("primary", primary)
+    return widget
+
+
+def divider() -> QFrame:
+    line = QFrame()
+    line.setProperty("role", "divider")
+    line.setFixedHeight(1)
+    return line
+
+
+def seconds_label(milliseconds: int) -> str:
+    minutes, seconds = divmod(max(0, milliseconds) // 1000, 60)
+    return f"{minutes:02}:{seconds:02}"
+
+
+class VideoCanvas(QWidget):
+    def __init__(self):
+        super().__init__()
+        self.image = QImage()
+        self.setMinimumSize(215, 280)
+        self.setAccessibleName("쇼츠 영상 미리보기")
+
+    def paintEvent(self, _event):
+        painter = QPainter(self)
+        painter.setRenderHints(QPainter.RenderHint.SmoothPixmapTransform | QPainter.RenderHint.Antialiasing)
+        painter.fillRect(self.rect(), QColor("#0b1018"))
+        available = self.rect().adjusted(12, 12, -12, -12)
+        if self.image.isNull():
+            center = available.center()
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QColor("#273440"))
+            painter.drawEllipse(center, 24, 24)
+            painter.setBrush(QColor("#8ee7d2"))
+            painter.drawPolygon(QPolygon([center + QPoint(-5, -9), center + QPoint(9, 0), center + QPoint(-5, 9)]))
+            return
+        size = self.image.size().scaled(available.size(), Qt.AspectRatioMode.KeepAspectRatio)
+        area = QRect(QPoint(0, 0), size)
+        area.moveCenter(available.center())
+        painter.drawImage(area, self.image)
+
+    def set_frame(self, frame):
+        image = frame.toImage()
+        if not image.isNull():
+            # The widget must own its pixels after the decoder or video sink is detached.
+            self.image = image.copy()
+            self.update()
+
+
+class Preview(QWidget):
+    def __init__(self):
+        super().__init__()
+        self.canvas = VideoCanvas()
+        self.slider = QSlider(Qt.Orientation.Horizontal)
+        self.slider.setAccessibleName("영상 재생 위치")
+        self.slider.setRange(0, 0)
+        self.caption = label("00:00 / 00:00", "muted")
+        self.toggle = button("재생")
+        self.toggle.setEnabled(False)
+        self.sound = button("음소거")
+        self.sound.setCheckable(True)
+        self.sound.setEnabled(False)
+        self.status = label("쇼츠를 선택하면 여기에 표시됩니다.", "muted")
+        self.status.setWordWrap(True)
+        self.player = QMediaPlayer(self)
+        self.sink = QVideoSink(self)
+        self.audio_available = not QMediaDevices.defaultAudioOutput().isNull()
+        self.audio = QAudioOutput(self) if self.audio_available else None
+        if self.audio_available:
+            self.audio.setVolume(0.75)
+            self.player.setAudioOutput(self.audio)
+        self.player.setVideoSink(self.sink)
+        self._poster = False
+        self._closed = False
+        self._path = None
+        self.sink.videoFrameChanged.connect(self._frame, Qt.ConnectionType.QueuedConnection)
+        self.player.mediaStatusChanged.connect(self._status)
+        self.player.positionChanged.connect(self._position)
+        self.player.durationChanged.connect(self._duration)
+        self.player.playbackStateChanged.connect(self._playback)
+        self.player.errorOccurred.connect(self._error)
+        self.slider.sliderMoved.connect(self.player.setPosition)
+        self.toggle.clicked.connect(self._toggle)
+        self.sound.toggled.connect(self._mute)
+        row = QHBoxLayout()
+        row.addWidget(self.toggle)
+        row.addWidget(self.slider, 1)
+        row.addWidget(self.caption)
+        row.addWidget(self.sound)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(9)
+        layout.addWidget(self.canvas, 1)
+        layout.addLayout(row)
+        layout.addWidget(self.status)
+
+    def show_video(self, path: Path | None):
+        if path == self._path:
+            return
+        self._path = path
+        self._poster = False
+        self.player.stop()
+        self.player.setSource(QUrl())
+        self.canvas.image = QImage()
+        self.canvas.update()
+        self.toggle.setEnabled(False)
+        self.sound.setEnabled(False)
+        self.slider.setRange(0, 0)
+        self._position(0)
+        if path is None:
+            self.status.setText("쇼츠를 선택하면 여기에 표시됩니다.")
+            return
+        self.status.setText("미리보기 불러오는 중")
+        self._poster = True
+        self.player.setSource(QUrl.fromLocalFile(str(path)))
+
+    def _status(self, status):
+        if self._closed:
+            return
+        if status == QMediaPlayer.MediaStatus.LoadedMedia:
+            self.toggle.setEnabled(True)
+            self.sound.setEnabled(self.audio_available)
+            self.status.setText("렌더링된 영상" if self.audio_available else "오디오 출력 장치 없음")
+            if self._poster and self.canvas.image.isNull():
+                if self.audio_available:
+                    self.audio.setMuted(True)
+                self.player.play()
+
+    def _frame(self, frame):
+        if self._closed or not frame.isValid():
+            return
+        self.canvas.set_frame(frame)
+        if self._poster and not self.canvas.image.isNull():
+            self._poster = False
+            self.player.pause()
+            if self.audio_available:
+                self.audio.setMuted(self.sound.isChecked())
+
+    def _error(self, _code, description):
+        self._poster = False
+        self.status.setText(f"미리보기를 열 수 없습니다. {description}")
+        self.toggle.setEnabled(False)
+
+    def _toggle(self):
+        self._poster = False
+        if self.audio_available:
+            self.audio.setMuted(self.sound.isChecked())
+        if self.player.playbackState() == QMediaPlayer.PlaybackState.PlayingState:
+            self.player.pause()
+        else:
+            if self.player.mediaStatus() == QMediaPlayer.MediaStatus.EndOfMedia:
+                self.player.setPosition(0)
+            self.player.play()
+
+    def _mute(self, muted: bool):
+        if self.audio_available:
+            self.audio.setMuted(muted)
+        self.sound.setText("소리 켜기" if muted else "음소거")
+
+    def _position(self, position: int):
+        if not self.slider.isSliderDown():
+            self.slider.setValue(position)
+        self.caption.setText(f"{seconds_label(position)} / {seconds_label(self.player.duration())}")
+
+    def _duration(self, duration: int):
+        self.slider.setRange(0, duration)
+        self._position(self.player.position())
+
+    def _playback(self, state):
+        self.toggle.setText("일시정지" if state == QMediaPlayer.PlaybackState.PlayingState else "재생")
+
+    def release(self):
+        if self._closed:
+            return
+        self._closed = True
+        self._poster = False
+        self.player.stop()
+        self.player.setSource(QUrl())
+        self.sink.videoFrameChanged.disconnect(self._frame)
+        self.canvas.image = QImage()
+        self.player.setVideoSink(None)
+        if self.audio_available:
+            self.player.setAudioOutput(None)
+
+
+class Editor(QWidget):
+    render_requested = Signal()
+    load_captions_requested = Signal()
+    changed = Signal()
+
+    def __init__(self):
+        super().__init__()
+        self.loading = False
+        self.title = QLineEdit()
+        self.title.setMaxLength(150)
+        self.title.setAccessibleName("쇼츠 제목")
+        self.start = self.time_field("시작 시각")
+        self.end = self.time_field("종료 시각")
+        self.mode = QComboBox()
+        self.mode.setAccessibleName("화면 구성")
+        for mode, title in LAYOUTS.items():
+            self.mode.addItem(title, mode)
+        self.show_title = QCheckBox("영상 상단에 제목 표시")
+        self.cues = QTableWidget(0, 3)
+        self.cues.setAccessibleName("자막 편집 표")
+        self.cues.setHorizontalHeaderLabels(["시작(초)", "종료(초)", "자막"])
+        self.cues.setAlternatingRowColors(True)
+        self.cues.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.cues.verticalHeader().setVisible(False)
+        self.cues.verticalHeader().setDefaultSectionSize(33)
+        self.cues.setWordWrap(False)
+        self.cues.setColumnWidth(0, 70)
+        self.cues.setColumnWidth(1, 70)
+        self.cues.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
+        self.cues.setMinimumHeight(105)
+
+        add, remove, refill = button("줄 추가"), button("삭제"), button("구간 자막 불러오기")
+        add.clicked.connect(self.add_caption)
+        remove.clicked.connect(self.remove_captions)
+        refill.clicked.connect(self.load_captions_requested)
+        self.render_button = button("선택 쇼츠 재렌더링", primary=True)
+        self.render_button.clicked.connect(self.render_requested)
+        self.version = label("기존 출력 보존", "muted")
+        self.version.setWordWrap(True)
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(8)
+        layout.addWidget(label("제목", "muted"))
+        layout.addWidget(self.title)
+        timing = QHBoxLayout()
+        for title, control in (("시작 시각", self.start), ("종료 시각", self.end)):
+            column = QVBoxLayout()
+            column.setSpacing(4)
+            column.addWidget(label(title, "muted"))
+            column.addWidget(control)
+            timing.addLayout(column, 1)
+        layout.addLayout(timing)
+        layout.addWidget(label("화면 구성", "muted"))
+        layout.addWidget(self.mode)
+        layout.addWidget(self.show_title)
+        layout.addWidget(divider())
+        layout.addWidget(label("자막", "title"))
+        layout.addWidget(label("원본 영상의 시각을 기준으로 편집합니다.", "muted"))
+        layout.addWidget(self.cues, 1)
+        actions = QHBoxLayout()
+        actions.addWidget(add)
+        actions.addWidget(remove)
+        actions.addStretch()
+        actions.addWidget(refill)
+        layout.addLayout(actions)
+        layout.addWidget(self.version)
+        layout.addWidget(self.render_button)
+
+        for signal in (self.title.textChanged, self.start.valueChanged, self.end.valueChanged,
+                       self.mode.currentIndexChanged, self.show_title.toggled, self.cues.itemChanged):
+            signal.connect(self._changed)
+
+    @staticmethod
+    def time_field(name):
+        spin = QDoubleSpinBox()
+        spin.setAccessibleName(name)
+        spin.setDecimals(3)
+        spin.setSingleStep(0.5)
+        spin.setRange(0, 86400)
+        spin.setSuffix(" 초")
+        spin.setKeyboardTracking(False)
+        return spin
+
+    def _changed(self):
+        if not self.loading:
+            self.changed.emit()
+
+    def populate(self, data: dict, duration: float):
+        self.loading = True
+        try:
+            self.title.setText(data["title"])
+            for control in (self.start, self.end):
+                control.setMaximum(max(duration, data["end"]))
+            self.start.setValue(data["start"])
+            self.end.setValue(data["end"])
+            self.mode.setCurrentIndex(self.mode.findData(data["layout"]))
+            self.show_title.setChecked(data["show_title"])
+            self.load_rows(data["captions"])
+        finally:
+            self.loading = False
+
+    def load_rows(self, rows: list):
+        self.cues.setRowCount(0)
+        for row in rows:
+            self.append_row([str(row[key]) for key in ("start", "end", "text")])
+
+    def snapshot(self) -> dict:
+        return {
+            "title": self.title.text(), "start": self.start.value(), "end": self.end.value(),
+            "layout": self.mode.currentData(), "show_title": self.show_title.isChecked(),
+            "captions": [{key: self.cues.item(row, column).text() if self.cues.item(row, column) else ""
+                          for column, key in enumerate(("start", "end", "text"))}
+                         for row in range(self.cues.rowCount())],
+        }
+
+    def edit(self) -> Edit:
+        return Edit.model_validate(self.snapshot())
+
+    def append_row(self, values: list[str]) -> int:
+        index = self.cues.rowCount()
+        self.cues.insertRow(index)
+        for column, value in enumerate(values):
+            self.cues.setItem(index, column, QTableWidgetItem(value))
+        return index
+
+    def add_caption(self):
+        start = self.end.value()
+        if self.cues.rowCount():
+            last = self.cues.item(self.cues.rowCount() - 1, 1)
+            try:
+                start = float(last.text())
+            except (ValueError, AttributeError):
+                pass
+        if start >= self.end.value():
+            start = self.start.value() if not self.cues.rowCount() else start
+        index = self.append_row([f"{start:.3f}", f"{start + 1:.3f}", ""])
+        self.cues.setCurrentCell(index, 2)
+        self.cues.editItem(self.cues.item(index, 2))
+
+    def remove_captions(self):
+        rows = sorted({selection.row() for selection in self.cues.selectedIndexes()}, reverse=True)
+        for row in rows:
+            self.cues.removeRow(row)
+        if rows:
+            self.changed.emit()
+
+
+class SettingsDialog(QDialog):
+    def __init__(self, settings: Settings, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("제작 설정")
+        self.setMinimumWidth(440)
+        self.model = QComboBox()
+        self.model.setEditable(True)
+        self.model.addItems(["auto", "large-v3-turbo", "small", "base", "medium"])
+        self.model.setCurrentText(settings.whisper.model)
+        self.device = QComboBox()
+        for key, title in (("auto", "자동 (GPU 우선)"), ("cuda", "CUDA 우선"), ("cpu", "CPU")):
+            self.device.addItem(title, key)
+        self.device.setCurrentIndex(self.device.findData(settings.whisper.device))
+        self.ollama = QLineEdit(settings.highlights.ollama_model)
+        self.font = QLineEdit(settings.brand.font_name)
+        self.size = QSpinBox()
+        self.size.setRange(20, 120)
+        self.size.setValue(settings.brand.font_size)
+        self.margin = QSpinBox()
+        self.margin.setRange(120, 650)
+        self.margin.setValue(settings.brand.margin_bottom)
+        self.text_color = QLineEdit(settings.brand.text_color)
+        self.accent_color = QLineEdit(settings.brand.accent_color)
+        self.review = QCheckBox("등록한 전문용어만 로컬 Ollama로 교정")
+        self.review.setChecked(settings.brand.review_with_ollama)
+        self.normalize = QCheckBox("렌더링 시 음량 정규화")
+        self.normalize.setChecked(settings.render.normalize_audio)
+        form = QFormLayout(self)
+        form.setContentsMargins(20, 20, 20, 20)
+        for title, widget in (("Whisper 모델", self.model), ("연산 장치", self.device),
+                              ("Ollama 모델", self.ollama), ("자막 글꼴", self.font),
+                              ("자막 크기", self.size), ("자막 하단 여백", self.margin)):
+            form.addRow(title, widget)
+        form.addRow("기본 색", self.color_row(self.text_color))
+        form.addRow("강조 색", self.color_row(self.accent_color))
+        form.addRow(self.review)
+        form.addRow(self.normalize)
+        self.error = label("", "error")
+        self.error.setWordWrap(True)
+        form.addRow(self.error)
+        controls = QDialogButtonBox(QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel)
+        controls.button(QDialogButtonBox.StandardButton.Save).setText("저장")
+        controls.button(QDialogButtonBox.StandardButton.Cancel).setText("취소")
+        controls.accepted.connect(self.accept)
+        controls.rejected.connect(self.reject)
+        form.addRow(controls)
+        self.base = settings
+        self.saved = None
+
+    def color_row(self, editor: QLineEdit):
+        choose = button("선택")
+
+        def pick():
+            selected = QColorDialog.getColor(QColor(editor.text()), self)
+            if selected.isValid():
+                editor.setText(selected.name())
+
+        choose.clicked.connect(pick)
+        row = QHBoxLayout()
+        row.addWidget(editor)
+        row.addWidget(choose)
+        return row
+
+    def values(self) -> dict:
+        return {"whisper": {"model": self.model.currentText().strip(), "device": self.device.currentData()},
+                "highlights": {"ollama_model": self.ollama.text().strip()},
+                "brand": {"font_name": self.font.text().strip(), "font_size": self.size.value(),
+                          "margin_bottom": self.margin.value(), "text_color": self.text_color.text().strip(),
+                          "accent_color": self.accent_color.text().strip(),
+                          "review_with_ollama": self.review.isChecked()},
+                "render": {"normalize_audio": self.normalize.isChecked()}}
+
+    def accept(self):
+        values = self.values()
+        if not values["whisper"]["model"] or not values["highlights"]["ollama_model"]:
+            self.error.setText("모델 이름을 입력하세요.")
+            return
+        try:
+            self.saved = apply_preferences(self.base, values)
+        except ValueError:
+            self.error.setText("글꼴 이름과 색상 값을 확인하세요. 색상은 #RRGGBB 형식입니다.")
+            return
+        super().accept()
+
+
+def apply_preferences(settings: Settings, preferences: dict) -> Settings:
+    data = settings.model_dump()
+    for section in ("whisper", "highlights", "brand", "render"):
+        data[section].update(preferences.get(section, {}))
+    return Settings.model_validate(data)

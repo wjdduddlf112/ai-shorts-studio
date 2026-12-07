@@ -65,8 +65,11 @@ def check_runtime() -> CudaStatus:
 
 
 def probe_cuda() -> CudaStatus:
+    executable = Path(sys.executable)
+    if executable.name.lower() == "pythonw.exe":
+        executable = executable.with_name("python.exe")
     try:
-        output = command([sys.executable, "-X", "utf8", "-m", "app.cuda"], timeout=15)
+        output = command([str(executable), "-X", "utf8", "-m", "app.cuda"], timeout=15)
         return CudaStatus(**json.loads(output))
     except (MediaError, OSError, subprocess.TimeoutExpired, TypeError, ValueError) as exc:
         return CudaStatus(0, None, f"CUDA probe failed: {exc}")

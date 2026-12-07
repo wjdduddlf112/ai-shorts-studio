@@ -4,6 +4,7 @@ import logging
 import os
 import shutil
 import time
+from collections.abc import Callable
 from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
@@ -26,6 +27,7 @@ from app.validation import (
 
 LOGGER = logging.getLogger(__name__)
 PIPELINE_VERSION = 5
+Progress = Callable[[int, str], None]
 
 
 class JobBusy(RuntimeError):
@@ -42,12 +44,20 @@ def videos_in(path: Path) -> list[Path]:
 
 
 class Pipeline:
-    def __init__(self, settings: Settings, hardware: Hardware):
+    def __init__(self, settings: Settings, hardware: Hardware, progress: Progress | None = None):
         self.settings = settings
         self.hw = hardware
-        self.asr = Transcriber(settings, hardware)
+        self.progress = progress
+        self.asr = Transcriber(settings, hardware, self._speech_progress if progress else None)
         for path in (settings.paths.output, settings.paths.cache, settings.paths.logs):
             path.mkdir(parents=True, exist_ok=True)
+
+    def _update(self, value: int, stage: str) -> None:
+        if self.progress:
+            self.progress(value, stage)
+
+    def _speech_progress(self, fraction: float) -> None:
+        self._update(8 + int(fraction * 33), "transcribe")
 
     def _revision(self) -> str:
         data = self.settings.model_dump(mode="json", exclude={"watch"})
@@ -72,6 +82,7 @@ class Pipeline:
             return False
 
     def run(self, source: Path, force: bool = False) -> dict:
+        self._update(2, "inspect")
         source = source.resolve(strict=True)
         if not source.is_file() or source.suffix.lower() not in VIDEO_SUFFIXES:
             raise ValueError(f"Unsupported video file: {source}")
@@ -93,7 +104,10 @@ class Pipeline:
         except OSError as exc:
             raise JobBusy(f"Another process is already working on {source.name}") from exc
         try:
-            return self._locked(source, digest, snapshot, revision, registry, force)
+            report = self._locked(source, digest, snapshot, revision, registry, force)
+            if report["status"] != "failed":
+                self._update(100, "done")
+            return report
         finally:
             lock.__exit__(None, None, None)
 
@@ -149,14 +163,17 @@ class Pipeline:
     def _generate(self, source: Path, digest: str, target: Path, report: dict) -> None:
         info = probe(source)
         report["source_media"] = info.data()
+        self._update(8, "transcribe")
         transcript, cached = self.asr.get(source, info, digest)
         json_write(target / "transcript.json", transcript.model_dump(mode="json"))
         report["transcription"] = {"model": transcript.model, "device": transcript.device,
                                    "compute_type": transcript.compute_type, "cache_hit": cached,
                                    "cuda_fallback_reason": transcript.cuda_fallback_reason,
                                    "segment_count": len(transcript.segments)}
+        self._update(43, "review")
         reviewed, corrections = review_subtitles(transcript, self.settings, self.hw)
         report["subtitle_review"] = corrections
+        self._update(51, "highlight")
         clips, review = discover(reviewed, self.settings, self.hw)
         report["highlights"] = review | {
             "methods": sorted({clip.method for clip in clips}),
@@ -169,11 +186,18 @@ class Pipeline:
         report["subtitle_font"] = family
         for index, clip in enumerate(clips, 1):
             name = f"short_{index:02}"
+            self._update(57 + int(40 * (index - 1) / len(clips)), "layout")
             plan = choose(source, info, clip.start, clip.end, self.settings.layout)
             clip.layout = plan.mode
             count = write_subtitles(reviewed, clip, target / name, brand, self.settings.render, family,
                                     list(self.settings.whisper.glossary))
-            metadata = render(source, info, clip, plan, target, name, self.settings)
+            def encoding(fraction: float) -> None:
+                self._update(57 + int(40 * (index - 1 + fraction) / len(clips)), "render")
+
+            if self.progress:
+                encoding(0)
+            metadata = render(source, info, clip, plan, target, name, self.settings,
+                              progress=encoding if self.progress else None)
             report["clips"].append({
                 "title": clip.title, "start": clip.start, "end": clip.end, "duration": clip.end - clip.start,
                 "files": [name + suffix for suffix in (".mp4", ".srt", ".ass")],

@@ -2,6 +2,7 @@ import ctypes
 import logging
 import os
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -46,7 +47,7 @@ class Watcher:
         self.conf = pipeline.settings.watch
         self.observed: dict[Path, Observed] = {}
 
-    def poll(self, paths: list[Path], now: float) -> list[dict]:
+    def poll(self, paths: list[Path], now: float, on_source: Callable[[Path], None] | None = None) -> list[dict]:
         self.observed = {path: self.observed[path] for path in paths if path in self.observed}
         reports = []
         for path in paths:
@@ -62,6 +63,8 @@ class Watcher:
                     or not readable_without_writer(path)):
                 continue
             try:
+                if on_source:
+                    on_source(path)
                 report = self.pipeline.run(path)
             except JobBusy:
                 continue

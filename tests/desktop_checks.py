@@ -1,0 +1,279 @@
+"""Exercise the desktop with local fixtures and one real selected-clip render."""
+
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import time
+from types import SimpleNamespace
+
+import pytest
+
+pytest.importorskip("PySide6")
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+from PySide6.QtCore import QCoreApplication, QEvent, QMimeData, QPointF, QSettings, Qt, QUrl
+from PySide6.QtGui import QDropEvent
+from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QApplication, QWidget
+
+from app import desktop
+from app.config import Region
+from app.desktop_widgets import SettingsDialog, apply_preferences
+from app.editing import Edit, Caption, edited_cues
+from app.media import command, probe
+from app.validation import digest_file, json_read, json_write
+
+
+@pytest.fixture(scope="session")
+def qapp():
+    app = QApplication.instance() or QApplication([])
+    desktop.configure_application(app)
+    yield app
+    QTest.qWait(50)
+    QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+
+
+@pytest.fixture
+def window(qapp, settings, tmp_path, monkeypatch):
+    # Playback has its own process and event loop. Editor and worker tests do not
+    # need to initialize a native decoder for every window.
+    class PreviewStub(QWidget):
+        def show_video(self, path):
+            self.path = path
+
+        def release(self):
+            pass
+
+    monkeypatch.setattr(desktop, "Preview", PreviewStub)
+    result = desktop.StudioWindow(settings, QSettings(str(tmp_path / "desktop.ini"), QSettings.Format.IniFormat))
+    result.show()
+    yield result
+    if result.task:
+        assert result.task.wait(15000)
+        qapp.processEvents()
+    result.drafts.clear()
+    result.close()
+    QTest.qWait(75)
+    result.deleteLater()
+    QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+    qapp.processEvents()
+
+
+def until(condition, timeout=7500):
+    limit = time.monotonic() + timeout / 1000
+    while not condition() and time.monotonic() < limit:
+        QTest.qWait(20)
+    assert condition()
+
+
+@pytest.fixture(scope="module")
+def film(tmp_path_factory):
+    source = tmp_path_factory.mktemp("preview") / "preview.mp4"
+    command(["ffmpeg", "-nostdin", "-v", "error", "-threads", "1",
+             "-f", "lavfi", "-i", "testsrc2=s=180x320:r=30:d=4",
+             "-f", "lavfi", "-i", "sine=f=440:r=48000:d=4",
+             "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest", str(source)])
+    return source
+
+
+def put_job(settings, tmp_path, film, korean_transcript):
+    source = tmp_path / "원본 [테스트].mp4"
+    shutil.copyfile(film, source)
+    job = settings.paths.output / "example"
+    job.mkdir(parents=True)
+    report_clips, highlights = [], []
+    for index in (1, 2):
+        stem = f"short_{index:02}"
+        title = f"한국어 쇼츠 {index}"
+        shutil.copyfile(film, job / (stem + ".mp4"))
+        (job / (stem + ".srt")).write_text("1\n00:00:00,500 --> 00:00:02,000\n기존 자막입니다.\n",
+                                         encoding="utf-8-sig")
+        report_clips.append({"title": title, "files": [stem + ".mp4", stem + ".srt"]})
+        highlights.append({"start": 0, "end": 4, "title": title, "summary": "",
+                           "reason": "", "score": 80, "method": "rules", "layout": "original_fit"})
+    json_write(job / "report.json", {"status": "completed", "source": str(source),
+                                    "source_sha256": digest_file(source), "source_media": {"duration": 4},
+                                    "output": str(job), "clips": report_clips})
+    json_write(job / "highlights.json", highlights)
+    json_write(job / "transcript.json", korean_transcript.model_dump(mode="json"))
+    return source, job
+
+
+def test_drop_folder_dedup_and_background_progress(window, tmp_path, monkeypatch):
+    source = tmp_path / "첫 영상.mp4"
+    source.touch()
+    folder = tmp_path / "폴더"
+    folder.mkdir()
+    second = folder / "둘째.mkv"
+    second.touch()
+    (folder / "ignore.txt").touch()
+    mime = QMimeData()
+    mime.setUrls([QUrl.fromLocalFile(str(path)) for path in (source, folder, source)])
+    event = QDropEvent(QPointF(20, 20), Qt.DropAction.CopyAction, mime,
+                       Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier)
+    window.dropEvent(event)
+    assert event.isAccepted() and list(window.queue) == [source, second]
+    starts = []
+    values = []
+
+    def fake_pipeline(_settings, progress):
+        def run(path):
+            starts.append(path)
+            progress(8, "transcribe")
+            progress(60, "render")
+            progress(100, "done")
+            return {"status": "no_highlights"}
+        return SimpleNamespace(run=run)
+
+    monkeypatch.setattr(desktop, "build_pipeline", fake_pipeline)
+    window.progress.valueChanged.connect(values.append)
+    window.start_button.click()
+    until(lambda: window.task is None)
+    assert starts == [source, second]
+    assert 8 in values and 60 in values and window.progress.value() == 100
+    assert "추천 구간 없음" in window.queue[source].text()
+
+
+def test_preview_displays_video_frames(tmp_path, film):
+    second = tmp_path / "다른 영상.mp4"
+    shutil.copyfile(film, second)
+    # Run the real decoder on a normal QApplication loop. This also checks that
+    # switching sources and exiting after playback release the native resources.
+    script = """
+import sys
+from pathlib import Path
+from PySide6.QtCore import QTimer
+from PySide6.QtWidgets import QApplication
+from app.desktop_widgets import Preview
+
+application = QApplication([])
+preview = Preview()
+preview.show()
+preview.show_video(Path(sys.argv[1]))
+stage = 0
+
+def check():
+    global stage
+    if preview.canvas.image.isNull() or abs(preview.player.duration() - 4000) > 40:
+        return
+    if stage == 0:
+        stage = 1
+        preview.show_video(Path(sys.argv[2]))
+    elif stage == 1:
+        stage = 2
+        preview.player.setPosition(1200)
+    elif preview.slider.value() >= 1000:
+        if preview.audio_available:
+            preview.sound.click()
+            assert preview.audio.isMuted()
+        else:
+            assert not preview.sound.isEnabled()
+        timer.stop()
+        preview.release()
+        preview.close()
+        application.exit(0)
+
+timer = QTimer()
+timer.timeout.connect(check)
+timer.start(30)
+QTimer.singleShot(8000, lambda: application.exit(1))
+sys.exit(application.exec())
+"""
+    result = subprocess.run([sys.executable, "-c", script, str(film), str(second)], capture_output=True,
+                            text=True, encoding="utf-8", errors="replace", timeout=15)
+    assert result.returncode == 0, result.stderr
+
+
+def test_switching_drafts_and_rendering_one_edited_clip(window, settings, tmp_path, film, korean_transcript):
+    source, job = put_job(settings, tmp_path, film, korean_transcript)
+    settings.layout.pip_region = Region(x=0.6, y=0.08, width=0.35, height=0.45)
+    originals = {path: digest_file(path) for path in (source, job / "short_01.mp4", job / "short_02.mp4")}
+    window.refresh_results()
+    editor = window.editor
+    editor.title.setText("정확한 편집 제목")
+    editor.start.setValue(0.75)
+    editor.end.setValue(3.25)
+    editor.cues.item(0, 2).setText("검증용 수정 자막")
+    editor.show_title.setChecked(True)
+    editor.mode.setCurrentIndex(editor.mode.findData("presentation"))
+    window.clips.setCurrentRow(1)
+    assert editor.title.text() == "한국어 쇼츠 2"
+    window.clips.setCurrentRow(0)
+    assert editor.title.text() == "정확한 편집 제목"
+    assert editor.cues.item(0, 2).text() == "검증용 수정 자막"
+    assert editor.mode.currentData() == "presentation"
+
+    editor.render_button.click()
+    until(lambda: window.task is None, timeout=20000)
+    versions = list((job / "edits" / "short_01").glob("v*"))
+    assert len(versions) == 1
+    output = versions[0]
+    video = output / "short_01.mp4"
+    clip_report = json_read(output / "report.json")
+    assert clip_report["clip"]["title"] == "정확한 편집 제목"
+    assert clip_report["clip"]["layout"] == "presentation"
+    assert probe(video).duration == pytest.approx(2.5, abs=0.08)
+    assert "00:00:00,000 --> 00:00:01,250" in (output / "short_01.srt").read_text(encoding="utf-8-sig")
+    subtitle = (output / "short_01.ass").read_text(encoding="utf-8-sig")
+    assert "검증용 수정 자막" in re.sub(r"\{[^{}]*\}", "", subtitle)
+    assert "정확한 편집 제목" in command(["ffprobe", "-v", "error", "-show_entries", "format_tags=title",
+                                           "-of", "json", str(video)])
+    assert not (job / "edits" / "short_02").exists()
+    assert {path: digest_file(path) for path in originals} == originals
+    assert window.active_directory == output and not window.drafts
+
+
+def test_preferences_preserve_existing_config_and_validate_colors(window, settings, monkeypatch):
+    dialog = SettingsDialog(settings)
+    dialog.text_color.setText("wrong")
+    dialog.accept()
+    assert dialog.error.text()
+
+    def configure(self):
+        self.model.setCurrentText("small")
+        self.device.setCurrentIndex(self.device.findData("cpu"))
+        self.size.setValue(74)
+        self.accent_color.setText("#88EECC")
+        self.accept()
+        return self.result()
+
+    monkeypatch.setattr(SettingsDialog, "exec", configure)
+    window.settings_button.click()
+    saved = apply_preferences(settings, json.loads(window.store.value("preferences")))
+    assert (saved.whisper.model, saved.whisper.device, saved.brand.font_size) == ("small", "cpu", 74)
+    assert saved.brand.accent_color == "#88EECC" and saved.paths == settings.paths
+
+
+def test_watch_reuses_stability_checks_and_stops(window, settings, monkeypatch):
+    settings.watch.stable_seconds = 0.1
+    settings.watch.poll_seconds = 0.25
+    settings.paths.input.mkdir()
+    pending = settings.paths.input / "영상.mp4"
+    pending.write_bytes(b"copied")
+    calls = []
+
+    def fake_pipeline(config, progress):
+        def run(path):
+            calls.append(path)
+            return {"source": str(path), "status": "no_highlights"}
+        return SimpleNamespace(settings=config, progress=progress, run=run)
+
+    monkeypatch.setattr(desktop, "build_pipeline", fake_pipeline)
+    window.watch_button.click()
+    until(lambda: calls == [pending])
+    window.watch_button.click()
+    until(lambda: window.task is None)
+    assert not window.timer.isActive() and calls == [pending]
+
+
+def test_edited_caption_keeps_words_when_reflowing():
+    data = Edit(title="제목", start=10, end=14, captions=[
+        Caption(start=10, end=14, text="길게 입력한 여러 단어를 빠뜨리지 않고 자막 여러 줄에 배치합니다."),
+    ])
+    cues = edited_cues(data, 12)
+    assert len(cues) > 1 and all(len(cue.lines) <= 2 for cue in cues)
+    assert "".join("".join(cue.lines).replace(" ", "") for cue in cues) == data.captions[0].text.replace(" ", "")
+    assert cues[0].start == 0 and cues[-1].end == 4

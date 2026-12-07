@@ -2,12 +2,13 @@ import json
 import math
 import re
 import shutil
+from collections.abc import Callable
 from pathlib import Path
 
 from app.config import Region, Render, Settings
 from app.hardware import available_threads
 from app.layout import LayoutPlan
-from app.media import Media, MediaError, command, probe
+from app.media import Media, MediaError, command, encode_with_progress, probe
 from app.validation import Highlight
 
 AUDIO_BASE = "aresample=48000:async=1:first_pts=0,aformat=channel_layouts=stereo"
@@ -114,7 +115,9 @@ def verify(path: Path, settings: Settings, duration: float, audio: bool) -> dict
 
 
 def render(source: Path, info: Media, clip: Highlight, plan: LayoutPlan,
-           directory: Path, name: str, settings: Settings) -> dict:
+           directory: Path, name: str, settings: Settings, *,
+           progress: Callable[[float], None] | None = None,
+           metadata_title: str | None = None) -> dict:
     conf, brand = settings.render, settings.brand
     directory = directory.resolve()
     duration = clip.end - clip.start
@@ -155,8 +158,18 @@ def render(source: Path, info: Media, clip: Highlight, plan: LayoutPlan,
                  "-map", "[out]", *audio_args, "-t", f"{duration:.6f}", "-c:v", "libx264",
                  "-fps_mode", "cfr", "-r", str(conf.fps),
                  "-threads:v", str(threads), "-preset", conf.preset, "-crf", str(conf.crf),
-                 "-map_metadata", "-1", "-map_chapters", "-1", "-movflags", "+faststart", name + ".mp4"])
-    command(args, cwd=directory)
-    return verify(directory / (name + ".mp4"), settings, duration, audio_index is not None) | {
+                 "-map_metadata", "-1", "-map_chapters", "-1", "-movflags", "+faststart"])
+    if metadata_title is not None:
+        args.extend(["-metadata", f"title={metadata_title}"])
+    args.append(name + ".mp4")
+    if progress:
+        progress(0.10)
+        encode_with_progress(args, directory, duration, lambda amount: progress(0.10 + 0.89 * amount))
+    else:
+        command(args, cwd=directory)
+    result = verify(directory / (name + ".mp4"), settings, duration, audio_index is not None) | {
         "audio_normalization": normalization,
     }
+    if progress:
+        progress(1)
+    return result

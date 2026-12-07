@@ -1,7 +1,8 @@
 [CmdletBinding()]
 param(
     [switch]$SkipModelDownloads,
-    [switch]$WithoutOllama
+    [switch]$WithoutOllama,
+    [switch]$Desktop
 )
 
 $ErrorActionPreference = 'Stop'
@@ -89,6 +90,12 @@ try {
 
     & $python -m pip install --only-binary=:all: -r (Join-Path $project 'requirements.txt')
     if ($LASTEXITCODE -ne 0) { throw 'Could not install Python wheels. Check pip output and internet access.' }
+    if ($Desktop) {
+        & $python -m pip install --only-binary=:all: -r (Join-Path $project 'requirements-desktop.txt')
+        if ($LASTEXITCODE -ne 0) { throw 'Could not install PySide6 desktop wheels.' }
+        & $python -c 'from PySide6 import QtWidgets, QtMultimedia'
+        if ($LASTEXITCODE -ne 0) { throw 'Could not load the PySide6 desktop runtime.' }
+    }
     & $python -m pip check
     if ($LASTEXITCODE -ne 0) { throw 'Python dependency check failed.' }
     & $python -c 'import av, cv2, ctranslate2, faster_whisper, onnxruntime'
@@ -127,7 +134,8 @@ try {
             if ($LASTEXITCODE -ne 0) { throw "Could not download $($doctor.suggested_ollama_model)." }
         }
     }
-    Write-Host 'Setup complete. Run scripts\run.ps1 or scripts\watch.ps1.'
+    if ($Desktop) { Write-Host 'Setup complete. Double-click AI Shorts Studio.cmd.' }
+    else { Write-Host 'Setup complete. Run scripts\run.ps1 or scripts\watch.ps1.' }
 }
 finally {
     $env:OLLAMA_HOST = $previousOllamaHost

@@ -1,10 +1,14 @@
 import json
 import subprocess
+from collections.abc import Callable
 from dataclasses import asdict, dataclass, replace
 from fractions import Fraction
 from pathlib import Path
+from tempfile import TemporaryFile
 
 from app.validation import number
+
+NO_CONSOLE = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 
 class MediaError(RuntimeError):
@@ -15,12 +19,39 @@ def command(args: list[str], cwd: Path | None = None, timeout: float | None = No
             stderr: bool = False) -> str:
     try:
         result = subprocess.run(args, cwd=cwd, capture_output=True, encoding="utf-8",
-                                errors="replace", timeout=timeout, check=False)
+                                errors="replace", timeout=timeout, check=False, creationflags=NO_CONSOLE)
     except FileNotFoundError as exc:
         raise MediaError(f"{args[0]} is missing from PATH") from exc
     if result.returncode:
         raise MediaError(f"{args[0]} exited {result.returncode}: {result.stderr.strip()[-3500:]}")
     return result.stderr if stderr else result.stdout
+
+
+def encode_with_progress(args: list[str], directory: Path, duration: float,
+                         update: Callable[[float], None]) -> None:
+    args = [args[0], "-progress", "pipe:1", "-nostats", *args[1:]]
+    with TemporaryFile() as errors:
+        try:
+            child = subprocess.Popen(args, cwd=directory, stdout=subprocess.PIPE, stderr=errors,
+                                     encoding="utf-8", errors="replace", creationflags=NO_CONSOLE)
+        except FileNotFoundError as exc:
+            raise MediaError(f"{args[0]} is missing from PATH") from exc
+        with child:
+            reported = 0
+            try:
+                for line in child.stdout:
+                    key, _, value = line.strip().partition("=")
+                    if key == "out_time_us":
+                        step = min(99, int(max(0, number(value)) / duration / 10000))
+                        if step > reported:
+                            reported = step
+                            update(step / 100)
+            except BaseException:
+                child.kill()
+                raise
+        if child.returncode:
+            errors.seek(max(0, errors.seek(0, 2) - 3500))
+            raise MediaError(f"{args[0]} exited {child.returncode}: {errors.read().decode('utf-8', 'replace')}")
 
 
 def fps_of(value: str) -> float:

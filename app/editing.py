@@ -1,0 +1,225 @@
+"""Open existing pipeline results and render a new version of a single clip."""
+
+import os
+import re
+import shutil
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from typing import Literal
+from uuid import uuid4
+
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+from app.config import Settings
+from app.layout import choose
+from app.media import probe
+from app.pipeline import Progress
+from app.renderer import render
+from app.subtitle import (
+    Cue, Token, caption_lines, cells, cues_for, font_name, line_capacity, split_long, write_cues,
+)
+from app.validation import Highlight, Transcript, digest_file, file_lock, file_snapshot, json_read, json_write
+
+LayoutMode = Literal["auto", "face_focus", "presentation", "original_fit"]
+STAMP = re.compile(r"(\d+):([0-5]\d):([0-5]\d)[,.](\d{3})")
+STEM = re.compile(r"short_\d{2,}")
+
+
+class Caption(BaseModel):
+    model_config = ConfigDict(allow_inf_nan=False)
+    start: float = Field(ge=0)
+    end: float = Field(gt=0)
+    text: str = Field(min_length=1, max_length=1000)
+
+    @model_validator(mode="after")
+    def order(self):
+        if self.end <= self.start or not self.text.strip():
+            raise ValueError("자막에는 내용과 올바른 시작·종료 시각이 필요합니다.")
+        return self
+
+
+class Edit(BaseModel):
+    model_config = ConfigDict(allow_inf_nan=False)
+    title: str = Field(min_length=1, max_length=150)
+    start: float = Field(ge=0)
+    end: float = Field(gt=0)
+    layout: LayoutMode = "auto"
+    show_title: bool = False
+    captions: list[Caption]
+
+    @model_validator(mode="after")
+    def validate_timeline(self):
+        if not self.title.strip() or any(char in self.title for char in "\r\n\0"):
+            raise ValueError("제목은 한 줄로 입력하세요.")
+        if self.end - self.start < 0.2:
+            raise ValueError("종료 시각은 시작 시각보다 0.2초 이상 뒤여야 합니다.")
+        if any(left.end > right.start + 0.0001 for left, right in zip(self.captions, self.captions[1:])):
+            raise ValueError("자막 시각을 순서대로 배치하고 겹치는 구간을 수정하세요.")
+        return self
+
+
+@dataclass(frozen=True)
+class Clip:
+    job: Path
+    source: Path
+    source_hash: str
+    source_duration: float
+    stem: str
+    highlight: Highlight
+
+    @property
+    def versions(self) -> Path:
+        return self.job / "edits" / self.stem
+
+    def latest(self) -> Path:
+        if self.versions.is_dir():
+            for directory in sorted(self.versions.glob("v*"), reverse=True):
+                if (directory / "edit.json").is_file() and (directory / (self.stem + ".mp4")).is_file():
+                    return directory
+        return self.job
+
+
+def jobs_in(output: Path) -> list[tuple[Path, list[Clip]]]:
+    if not output.is_dir():
+        return []
+    jobs = []
+    for directory in output.iterdir():
+        if not directory.is_dir() or directory.name.startswith("."):
+            continue
+        try:
+            report = json_read(directory / "report.json")
+            if report["status"] != "completed":
+                continue
+            source = Path(report["source"])
+            duration = float(report["source_media"]["duration"])
+            highlights = json_read(directory / "highlights.json")
+            clips = []
+            for item, data in zip(report["clips"], highlights):
+                video = next((name for name in item["files"] if name.endswith(".mp4")), "")
+                stem = Path(video).stem
+                if video == stem + ".mp4" and STEM.fullmatch(stem) and (directory / video).is_file():
+                    clips.append(Clip(directory, source, report["source_sha256"], duration, stem,
+                                      Highlight.model_validate(data)))
+            if clips:
+                jobs.append((str(report.get("finished_at_utc", "")), directory, clips))
+        except (OSError, ValueError, TypeError, KeyError, AttributeError):
+            continue
+    return [(directory, clips) for _, directory, clips in sorted(jobs, reverse=True)]
+
+
+def parse_time(value: str) -> float:
+    match = STAMP.fullmatch(value)
+    if not match:
+        raise ValueError("올바르지 않은 SRT 시각입니다.")
+    h, m, s, ms = map(int, match.groups())
+    return h * 3600 + m * 60 + s + ms / 1000
+
+
+def read_edit(clip: Clip, directory: Path, show_title: bool) -> Edit:
+    if directory != clip.job:
+        return Edit.model_validate(json_read(directory / "edit.json"))
+    highlight = clip.highlight
+    captions = []
+    path = directory / (clip.stem + ".srt")
+    if path.is_file():
+        for block in re.split(r"\n\s*\n", path.read_text(encoding="utf-8-sig").strip()):
+            lines = block.splitlines()
+            if len(lines) < 3 or " --> " not in lines[1]:
+                continue
+            start, end = map(parse_time, lines[1].split(" --> ", 1))
+            captions.append(Caption(start=round(start + highlight.start, 3),
+                                    end=round(end + highlight.start, 3), text=" ".join(lines[2:])))
+    return Edit(title=highlight.title, start=highlight.start, end=highlight.end,
+                layout=highlight.layout, show_title=show_title, captions=captions)
+
+
+def source_captions(clip: Clip, start: float, end: float, settings: Settings) -> list[Caption]:
+    transcript = Transcript.model_validate(json_read(clip.job / "transcript.json"))
+    highlight = clip.highlight.model_copy(update={"start": start, "end": end})
+    return [Caption(start=round(cue.start + start, 3), end=round(cue.end + start, 3),
+                    text=" ".join(cue.lines))
+            for cue in cues_for(transcript, highlight, line_capacity(settings.brand))]
+
+
+def edited_cues(edit: Edit, cap: int) -> list[Cue]:
+    cues = []
+    for caption in edit.captions:
+        start, end = max(caption.start, edit.start), min(caption.end, edit.end)
+        if end - start < 0.02:
+            continue
+        groups: list[tuple[str, ...]] = []
+        current: list[Token] = []
+        for value in re.findall(r"\s*\S+", " ".join(caption.text.split())):
+            for token in split_long(Token(0, 1, value), cap):
+                if current and caption_lines([*current, token], cap) is None:
+                    groups.append(caption_lines(current, cap))
+                    current = []
+                current.append(token)
+        if current:
+            groups.append(caption_lines(current, cap))
+        widths = [cells(" ".join(lines)) for lines in groups]
+        elapsed = 0
+        for width, lines in zip(widths, groups):
+            a = start + (end - start) * elapsed / sum(widths) - edit.start
+            elapsed += width
+            b = start + (end - start) * elapsed / sum(widths) - edit.start
+            if b - a < 0.02:
+                raise ValueError("자막 구간을 늘리거나 문장을 여러 자막으로 나누세요.")
+            cues.append(Cue(a, b, lines))
+    return cues
+
+
+def render_edit(clip: Clip, edit: Edit, settings: Settings, progress: Progress | None = None) -> Path:
+    def update(value: int, stage: str) -> None:
+        if progress:
+            progress(value, stage)
+
+    update(3, "inspect")
+    if not clip.source.is_file():
+        raise ValueError("원본 영상이 없어 편집본을 만들 수 없습니다.")
+    snapshot = file_snapshot(clip.source)
+    if digest_file(clip.source) != clip.source_hash or file_snapshot(clip.source) != snapshot:
+        raise ValueError("원본 영상이 달라졌습니다. 먼저 다시 분석하세요.")
+    info = probe(clip.source)
+    if edit.end > info.duration + 0.001:
+        raise ValueError(f"종료 시각은 원본 길이 {info.duration:.3f}초 이내여야 합니다.")
+    settings = settings.model_copy(deep=True)
+    settings.layout.mode = edit.layout
+    settings.brand.show_title = edit.show_title
+    family = font_name(settings.brand)
+    if not family:
+        raise ValueError("한글 자막용 폰트를 설치하거나 설정에서 선택하세요.")
+
+    update(12, "layout")
+    plan = choose(clip.source, info, edit.start, edit.end, settings.layout)
+    highlight = clip.highlight.model_copy(update={"title": edit.title, "start": edit.start,
+                                                  "end": edit.end, "layout": plan.mode})
+    clip.versions.mkdir(parents=True, exist_ok=True)
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%f")
+    target = clip.versions / f"v{stamp}-{uuid4().hex[:8]}"
+    with file_lock(clip.versions / ".lock"):
+        with TemporaryDirectory(prefix=".render-", dir=clip.versions) as temp:
+            generated = Path(temp) / "result"
+            generated.mkdir()
+            captions = edited_cues(edit, line_capacity(settings.brand))
+            count = write_cues(captions, highlight, generated / clip.stem, settings.brand,
+                               settings.render, family, list(settings.whisper.glossary))
+            update(20, "render")
+            metadata = render(clip.source, info, highlight, plan, generated, clip.stem, settings,
+                              metadata_title=edit.title,
+                              progress=(lambda value: update(20 + int(76 * value), "render")) if progress else None)
+            if file_snapshot(clip.source) != snapshot:
+                raise ValueError("렌더링 중 원본 영상이 바뀌었습니다.")
+            json_write(generated / "edit.json", edit.model_dump(mode="json"))
+            json_write(generated / "report.json", {
+                "source": str(clip.source), "source_sha256": clip.source_hash, "subtitle_cues": count,
+                "clip": highlight.model_dump(mode="json"), "layout_reason": plan.reason,
+                "verified_output": metadata,
+            })
+            if (generated / "fonts").exists():
+                shutil.rmtree(generated / "fonts")
+            os.replace(generated, target)
+    update(100, "done")
+    return target

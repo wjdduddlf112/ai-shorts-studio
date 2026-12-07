@@ -1,0 +1,577 @@
+"""Windows-oriented desktop client for the existing shorts pipeline."""
+
+import argparse
+import json
+import logging
+import sys
+import time
+from pathlib import Path
+
+from PySide6.QtCore import QCoreApplication, QEvent, QSettings, QThread, QTimer, Qt, QUrl, Signal
+from PySide6.QtGui import QDesktopServices, QFont, QFontDatabase
+from PySide6.QtWidgets import (
+    QApplication, QComboBox, QFileDialog, QFrame, QHBoxLayout, QListWidget, QListWidgetItem, QMainWindow,
+    QMessageBox, QProgressBar, QSplitter, QVBoxLayout, QWidget,
+)
+
+from app.config import ROOT, Settings, load_settings
+from app.desktop_widgets import LAYOUTS, STYLE, Editor, Preview, SettingsDialog, apply_preferences, button, divider, label
+from app.editing import Clip, jobs_in, read_edit, render_edit, source_captions
+from app.hardware import inspect
+from app.pipeline import Pipeline, videos_in
+from app.validation import VIDEO_SUFFIXES, json_read
+from app.watcher import Watcher
+
+LOGGER = logging.getLogger(__name__)
+STAGES = {"inspect": "영상 확인", "transcribe": "AI 음성 분석", "review": "자막 검토", "highlight": "하이라이트 선정",
+          "layout": "화면 구성", "render": "영상 렌더링", "done": "완료"}
+RESULTS = {"completed": "완료", "no_highlights": "추천 구간 없음", "failed": "오류"}
+
+
+class Task(QThread):
+    progress = Signal(int, str)
+    source = Signal(object)
+    reported = Signal(object, object)
+    succeeded = Signal(object)
+    failed = Signal(str)
+
+    def __init__(self, operation, parent):
+        super().__init__(parent)
+        self.operation = operation
+
+    def run(self):
+        try:
+            self.succeeded.emit(self.operation(self))
+        except Exception as exc:
+            LOGGER.exception("Desktop task failed")
+            self.failed.emit(str(exc))
+
+
+def build_pipeline(settings: Settings, progress) -> Pipeline:
+    hardware = inspect(ROOT, settings.highlights.ollama_url)
+    if not all((hardware.ffmpeg, hardware.ffprobe, hardware.libass, hardware.libx264)):
+        raise ValueError("FFmpeg·FFprobe를 찾을 수 없거나 렌더링을 지원하지 않습니다. 설치 스크립트를 확인하세요.")
+    return Pipeline(settings, hardware, progress)
+
+
+def panel(title: str) -> tuple[QFrame, QVBoxLayout]:
+    frame = QFrame()
+    frame.setObjectName("panel")
+    layout = QVBoxLayout(frame)
+    layout.setContentsMargins(15, 15, 15, 15)
+    layout.setSpacing(10)
+    layout.addWidget(label(title, "title"))
+    return frame, layout
+
+
+class StudioWindow(QMainWindow):
+    def __init__(self, settings: Settings, store: QSettings):
+        super().__init__()
+        self.settings = settings
+        self.store = store
+        self.queue: dict[Path, QListWidgetItem] = {}
+        self.library: dict[str, list[Clip]] = {}
+        self.drafts: dict[tuple[Path, str], dict] = {}
+        self.task: Task | None = None
+        self.watcher: Watcher | None = None
+        self.active: Clip | None = None
+        self.active_directory: Path | None = None
+        self.baseline: dict | None = None
+        self.current_source: Path | None = None
+        self.latest_result: str | None = None
+        self.setAcceptDrops(True)
+        self.setWindowTitle("AI Shorts Studio")
+        self.resize(1420, 880)
+        self.setMinimumSize(1060, 700)
+
+        self.files_button = button("파일 추가")
+        self.folder_button = button("폴더 추가")
+        self.start_button = button("AI 분석 시작", primary=True)
+        self.start_button.setEnabled(False)
+        self.watch_button = button("자동 처리")
+        self.watch_button.setCheckable(True)
+        self.watch_button.setToolTip("input 폴더에 복사가 끝난 영상을 자동으로 처리합니다.")
+        self.settings_button = button("설정")
+        self.open_button = button("결과 폴더 열기")
+        self.queue_view = QListWidget()
+        self.queue_view.setAccessibleName("작업 대기열")
+        self.queue_view.setMinimumHeight(90)
+        self.results = QComboBox()
+        self.results.setAccessibleName("완료된 작업")
+        self.clips = QListWidget()
+        self.clips.setAccessibleName("생성된 쇼츠")
+        for view in (self.queue_view, self.clips):
+            view.setWordWrap(True)
+            view.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.preview = Preview()
+        self.editor = Editor()
+        self.editor.setEnabled(False)
+        self.status = label("영상 또는 폴더를 추가해 시작하세요.", "muted")
+        self.status.setWordWrap(True)
+        self.progress = QProgressBar()
+        self.progress.setAccessibleName("현재 영상 처리 진행률")
+        self.progress.setRange(0, 100)
+        self.progress.setValue(0)
+        self.progress.setFixedWidth(230)
+        self.timer = QTimer(self)
+
+        self.build()
+        self.files_button.clicked.connect(self.choose_files)
+        self.folder_button.clicked.connect(self.choose_folder)
+        self.start_button.clicked.connect(self.start_queue)
+        self.watch_button.toggled.connect(self.toggle_watch)
+        self.settings_button.clicked.connect(self.open_settings)
+        self.open_button.clicked.connect(self.open_folder)
+        self.results.currentIndexChanged.connect(self.load_clips)
+        self.clips.currentRowChanged.connect(self.load_clip)
+        self.editor.changed.connect(self.save_draft)
+        self.editor.render_requested.connect(self.rerender)
+        self.editor.load_captions_requested.connect(self.load_captions)
+        self.timer.timeout.connect(self.poll_watch)
+        self.refresh_results()
+
+    def build(self):
+        root = QWidget()
+        outer = QVBoxLayout(root)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(0)
+        header = QFrame()
+        header.setObjectName("header")
+        bar = QHBoxLayout(header)
+        bar.setContentsMargins(20, 13, 20, 13)
+        bar.addWidget(label("AI Shorts Studio", "appName"))
+        bar.addStretch(1)
+        for widget in (self.watch_button, self.open_button, self.settings_button):
+            bar.addWidget(widget)
+        outer.addWidget(header)
+
+        body = QWidget()
+        area = QVBoxLayout(body)
+        area.setContentsMargins(16, 16, 16, 14)
+        area.setSpacing(12)
+        panes = QSplitter(Qt.Orientation.Horizontal)
+        panes.setChildrenCollapsible(False)
+        panes.setHandleWidth(11)
+        left, left_layout = panel("작업 대기열")
+        left.setMinimumWidth(244)
+        drop = label("영상이나 폴더를 여기에 놓으세요")
+        drop.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        drop.setObjectName("dropZone")
+        left_layout.addWidget(drop)
+        add = QHBoxLayout()
+        add.addWidget(self.files_button)
+        add.addWidget(self.folder_button)
+        left_layout.addLayout(add)
+        left_layout.addWidget(self.queue_view, 2)
+        left_layout.addWidget(self.start_button)
+        left_layout.addWidget(divider())
+        left_layout.addWidget(label("생성된 쇼츠", "title"))
+        left_layout.addWidget(self.results)
+        left_layout.addWidget(self.clips, 3)
+        center, center_layout = panel("미리보기")
+        center_layout.addWidget(self.preview, 1)
+        right, right_layout = panel("쇼츠 편집")
+        right.setMinimumWidth(335)
+        right_layout.addWidget(self.editor, 1)
+        for item in (left, center, right):
+            panes.addWidget(item)
+        panes.setSizes([302, 548, 504])
+        panes.setStretchFactor(0, 1)
+        panes.setStretchFactor(1, 2)
+        panes.setStretchFactor(2, 2)
+        area.addWidget(panes, 1)
+
+        footer = QFrame()
+        footer.setObjectName("footer")
+        foot = QHBoxLayout(footer)
+        foot.setContentsMargins(13, 9, 13, 9)
+        foot.addWidget(self.status, 1)
+        foot.addWidget(self.progress)
+        area.addWidget(footer)
+        outer.addWidget(body, 1)
+        self.setCentralWidget(root)
+
+    def set_status(self, text: str, error: bool = False):
+        self.status.setText(text)
+        self.status.setProperty("role", "error" if error else "muted")
+        self.status.style().unpolish(self.status)
+        self.status.style().polish(self.status)
+
+    def choose_files(self):
+        suffixes = " ".join("*" + extension for extension in sorted(VIDEO_SUFFIXES))
+        selected, _ = QFileDialog.getOpenFileNames(self, "영상 선택", "", f"영상 파일 ({suffixes})")
+        self.enqueue([Path(path) for path in selected])
+
+    def choose_folder(self):
+        path = QFileDialog.getExistingDirectory(self, "영상이 들어 있는 폴더 선택")
+        if path:
+            self.enqueue([Path(path)])
+
+    def enqueue(self, paths: list[Path]):
+        count = 0
+        for path in paths:
+            try:
+                candidates = videos_in(path) if path.is_dir() else [path]
+                for candidate in candidates:
+                    candidate = candidate.resolve(strict=True)
+                    if (candidate in self.queue or not candidate.is_file()
+                            or candidate.suffix.lower() not in VIDEO_SUFFIXES):
+                        continue
+                    item = QListWidgetItem()
+                    item.setToolTip(str(candidate))
+                    self.queue[candidate] = item
+                    self.queue_view.addItem(item)
+                    self.mark_item(candidate, "대기")
+                    count += 1
+            except OSError as exc:
+                self.set_status(f"파일을 열 수 없습니다. {exc}", True)
+        if count:
+            self.set_status(f"{count}개 영상을 대기열에 추가했습니다.")
+        elif paths and not self.queue:
+            self.set_status("지원되는 영상 파일을 찾지 못했습니다.", True)
+        self.update_buttons()
+
+    def dragEnterEvent(self, event):
+        if event.mimeData().hasUrls() and any(url.isLocalFile() for url in event.mimeData().urls()):
+            event.acceptProposedAction()
+
+    def dropEvent(self, event):
+        paths = [Path(url.toLocalFile()) for url in event.mimeData().urls() if url.isLocalFile()]
+        self.enqueue(paths)
+        if paths:
+            event.acceptProposedAction()
+
+    def mark_item(self, path: Path, status: str):
+        item = self.queue.get(path)
+        if item is not None:
+            item.setText(f"{path.name}\n{status}")
+            item.setData(Qt.ItemDataRole.UserRole, status)
+
+    def pending(self) -> list[Path]:
+        return [path for path, item in self.queue.items() if item.data(Qt.ItemDataRole.UserRole) in ("대기", "오류")]
+
+    def update_buttons(self):
+        idle = self.task is None
+        self.start_button.setEnabled(idle and not self.watch_button.isChecked() and bool(self.pending()))
+        self.settings_button.setEnabled(idle and not self.watch_button.isChecked())
+        self.editor.render_button.setEnabled(idle and self.active is not None and self.active.source.is_file())
+
+    def launch(self, operation, on_result=None):
+        if self.task:
+            return
+        task = Task(operation, self)
+        self.task = task
+        queued = Qt.ConnectionType.QueuedConnection
+        task.progress.connect(self.update_progress, queued)
+        task.source.connect(self.source_started, queued)
+        task.reported.connect(self.report_received, queued)
+        task.failed.connect(self.task_error, queued)
+        if on_result:
+            task.succeeded.connect(on_result, queued)
+        task.finished.connect(self.task_finished, queued)
+        task.finished.connect(task.deleteLater)
+        self.update_buttons()
+        task.start()
+
+    def task_error(self, message: str):
+        if self.watch_button.isChecked():
+            self.watch_button.setChecked(False)
+        self.set_status(message, True)
+
+    def start_queue(self):
+        paths = self.pending()
+        if not paths or self.task:
+            return
+        settings = self.settings.model_copy(deep=True)
+        self.set_status("분석 준비 중")
+        self.progress.setValue(0)
+
+        def work(task):
+            pipeline = build_pipeline(settings, task.progress.emit)
+            for path in paths:
+                task.source.emit(path)
+                try:
+                    report = pipeline.run(path)
+                except (OSError, ValueError, RuntimeError) as exc:
+                    report = {"status": "failed", "error": str(exc)}
+                task.reported.emit(path, report)
+
+        self.launch(work)
+
+    def toggle_watch(self, enabled: bool):
+        if enabled:
+            self.set_status(f"자동 처리 대기 · {self.settings.paths.input}")
+            self.timer.start(max(250, int(self.settings.watch.poll_seconds * 1000)))
+            self.poll_watch()
+        else:
+            self.timer.stop()
+            self.watcher = None
+            self.set_status("처리 중인 영상까지 완료합니다." if self.task else "자동 처리를 중지했습니다.")
+        self.update_buttons()
+
+    def poll_watch(self):
+        if self.task or not self.watch_button.isChecked():
+            return
+        settings = self.settings.model_copy(deep=True)
+        previous = self.watcher
+
+        def work(task):
+            watcher = previous or Watcher(build_pipeline(settings, task.progress.emit))
+            watcher.pipeline.progress = task.progress.emit
+            watcher.input.mkdir(parents=True, exist_ok=True)
+            try:
+                reports = watcher.poll(videos_in(watcher.input), time.monotonic(), task.source.emit)
+                for report in reports:
+                    task.reported.emit(Path(report["source"]), report)
+                return watcher
+            finally:
+                watcher.pipeline.progress = None
+
+        def retain(watcher):
+            if self.watch_button.isChecked():
+                self.watcher = watcher
+
+        self.launch(work, retain)
+
+    def source_started(self, path: Path):
+        self.current_source = path
+        self.progress.setValue(0)
+        self.mark_item(path, "처리 중")
+        self.set_status(f"{path.name} · 영상 확인")
+
+    def update_progress(self, value: int, stage: str):
+        self.progress.setValue(max(self.progress.value(), value))
+        name = f"{self.current_source.name} · " if self.current_source else ""
+        self.set_status(name + STAGES.get(stage, stage))
+
+    def report_received(self, path: Path, report: dict):
+        status = report["status"]
+        title = RESULTS.get(status, status)
+        self.mark_item(path, title)
+        if status == "completed":
+            self.latest_result = report["output"]
+            count = len(report["clips"])
+            self.set_status(f"{path.name} · 쇼츠 {count}개 완료")
+        elif status == "failed":
+            self.set_status(f"{path.name} · {report.get('error', title)}", True)
+        else:
+            self.set_status(f"{path.name} · {title}")
+
+    def task_finished(self):
+        self.task = None
+        self.current_source = None
+        if self.latest_result:
+            self.refresh_results(self.latest_result if not self.drafts else None)
+            self.latest_result = None
+        self.update_buttons()
+
+    def refresh_results(self, preferred: str | None = None, stem: str | None = None):
+        current = preferred or self.results.currentData()
+        selection = stem or (self.active.stem if self.active and str(self.active.job) == current else None)
+        self.library = {str(path): clips for path, clips in jobs_in(self.settings.paths.output)}
+        self.results.blockSignals(True)
+        self.results.clear()
+        for key, clips in self.library.items():
+            self.results.addItem(f"{clips[0].source.name} · {len(clips)}개", key)
+        if not self.library:
+            self.results.addItem("완료된 작업 없음", None)
+        index = self.results.findData(current or "")
+        self.results.setCurrentIndex(max(0, index))
+        self.results.setEnabled(bool(self.library))
+        self.results.blockSignals(False)
+        self.load_clips(stem=selection)
+
+    def load_clips(self, _index=None, *, stem: str | None = None):
+        clips = self.library.get(self.results.currentData(), [])
+        self.clips.blockSignals(True)
+        self.clips.clear()
+        active_row = 0
+        for index, clip in enumerate(clips):
+            title = clip.highlight.title
+            duration = clip.highlight.end - clip.highlight.start
+            try:
+                version = clip.latest()
+                if version != clip.job:
+                    saved = json_read(version / "edit.json")
+                    title = saved["title"]
+                    duration = saved["end"] - saved["start"]
+            except (OSError, ValueError, KeyError, TypeError):
+                pass
+            item = QListWidgetItem(f"{title}\n{duration:.2f}초")
+            item.setToolTip(title)
+            self.clips.addItem(item)
+            if clip.stem == stem:
+                active_row = index
+        self.clips.setCurrentRow(active_row if clips else -1)
+        self.clips.blockSignals(False)
+        self.load_clip(self.clips.currentRow())
+
+    def load_clip(self, index: int):
+        clips = self.library.get(self.results.currentData(), [])
+        self.active = clips[index] if 0 <= index < len(clips) else None
+        if not self.active:
+            self.active_directory = None
+            self.editor.setEnabled(False)
+            self.preview.show_video(None)
+            return
+        clip = self.active
+        directory = clip.latest()
+        self.active_directory = directory
+        self.preview.show_video(directory / (clip.stem + ".mp4"))
+        try:
+            edit = read_edit(clip, directory, self.settings.brand.show_title)
+            self.editor.populate(edit.model_dump(), clip.source_duration)
+            self.baseline = self.editor.snapshot()
+            draft = self.drafts.get((clip.job, clip.stem))
+            if draft:
+                self.editor.populate(draft, clip.source_duration)
+            self.editor.setEnabled(True)
+            if not clip.source.is_file():
+                self.editor.version.setText("원본 영상 없음 · 미리보기만 가능")
+            elif draft:
+                self.editor.version.setText("저장되지 않은 편집")
+            else:
+                self.editor.version.setText(self.version_label(clip, directory))
+        except (OSError, ValueError) as exc:
+            self.editor.setEnabled(False)
+            self.set_status(f"편집 정보를 읽을 수 없습니다. {exc}", True)
+        self.update_buttons()
+
+    @staticmethod
+    def version_label(clip: Clip, directory: Path) -> str:
+        if directory == clip.job:
+            return "원본 결과"
+        try:
+            layout = json_read(directory / "report.json")["clip"]["layout"]
+        except (OSError, ValueError, TypeError, KeyError):
+            return "최신 편집본"
+        return f"최신 편집본 · {LAYOUTS.get(layout, layout)}"
+
+    def save_draft(self):
+        if not self.active:
+            return
+        key = (self.active.job, self.active.stem)
+        value = self.editor.snapshot()
+        if value == self.baseline:
+            self.drafts.pop(key, None)
+            self.editor.version.setText(self.version_label(self.active, self.active_directory))
+        else:
+            self.drafts[key] = value
+            self.editor.version.setText("저장되지 않은 편집")
+
+    def load_captions(self):
+        if not self.active:
+            return
+        try:
+            start, end = self.editor.start.value(), self.editor.end.value()
+            if end - start < 0.2:
+                raise ValueError("자막을 불러오려면 올바른 구간을 선택하세요.")
+            captions = source_captions(self.active, start, end, self.settings)
+            self.editor.load_rows([cue.model_dump() for cue in captions])
+            self.save_draft()
+        except (ValueError, OSError) as exc:
+            self.set_status(str(exc), True)
+
+    def rerender(self):
+        clip = self.active
+        if self.task or not clip:
+            return
+        try:
+            edit = self.editor.edit()
+        except ValueError as exc:
+            errors = getattr(exc, "errors", lambda: [])()
+            problem = errors[0]["msg"] if errors else str(exc)
+            self.set_status(f"제목, 구간과 자막 시각을 확인하세요. {problem}", True)
+            return
+        self.progress.setValue(0)
+        self.current_source = clip.source
+        key = (clip.job, clip.stem)
+        snapshot = self.editor.snapshot()
+        settings = self.settings.model_copy(deep=True)
+
+        def finish(path):
+            if self.drafts.get(key) == snapshot:
+                self.drafts.pop(key)
+            if self.active and (self.active.job, self.active.stem) == key:
+                self.refresh_results(str(clip.job), clip.stem)
+            self.set_status(f"{clip.stem} · 편집본 저장 완료")
+
+        self.launch(lambda task: render_edit(clip, edit, settings, task.progress.emit), finish)
+
+    def open_folder(self):
+        path = self.active_directory or self.settings.paths.output
+        try:
+            path.mkdir(parents=True, exist_ok=True)
+            if not QDesktopServices.openUrl(QUrl.fromLocalFile(str(path))):
+                self.set_status(f"폴더를 열 수 없습니다. {path}", True)
+        except OSError as exc:
+            self.set_status(str(exc), True)
+
+    def open_settings(self):
+        dialog = SettingsDialog(self.settings, self)
+        if dialog.exec() and dialog.saved:
+            self.settings = dialog.saved
+            self.store.setValue("preferences", json.dumps(dialog.values(), ensure_ascii=False))
+            self.store.sync()
+            self.set_status("설정을 저장했습니다. 다음 분석과 렌더링에 적용됩니다.")
+
+    def closeEvent(self, event):
+        if self.task:
+            self.set_status("작업이 끝난 뒤 닫을 수 있습니다.")
+            event.ignore()
+            return
+        if self.drafts:
+            answer = QMessageBox.question(self, "저장되지 않은 편집", "편집 내용을 저장하지 않고 종료할까요?")
+            if answer != QMessageBox.StandardButton.Yes:
+                event.ignore()
+                return
+        self.timer.stop()
+        self.preview.release()
+        event.accept()
+
+
+def configure_application(app: QApplication):
+    families = set(QFontDatabase.families())
+    family = next((name for name in ("Malgun Gothic", "Noto Sans CJK KR") if name in families), app.font().family())
+    font = QFont(family)
+    font.setPixelSize(13)
+    app.setFont(font)
+    app.setStyleSheet(STYLE)
+
+
+def main(argv=None) -> int:
+    parser = argparse.ArgumentParser(description="AI Shorts Studio Desktop")
+    parser.add_argument("--config", type=Path, default=ROOT / "config" / "default.yaml")
+    parser.add_argument("--brand", type=Path, default=ROOT / "config" / "brand.yaml")
+    args = parser.parse_args(argv)
+    app = QApplication([sys.argv[0]])
+    app.setApplicationName("AI Shorts Studio")
+    configure_application(app)
+    try:
+        settings = load_settings(args.config, args.brand)
+        settings.paths.logs.mkdir(parents=True, exist_ok=True)
+        log_path = settings.paths.logs / "desktop.log"
+        if sys.stderr is None:
+            sys.stderr = log_path.open("a", encoding="utf-8", buffering=1)
+        if sys.stdout is None:
+            sys.stdout = sys.stderr
+        logging.basicConfig(filename=log_path, encoding="utf-8", level=logging.INFO,
+                            format="%(asctime)s %(levelname)s %(message)s")
+        store = QSettings("AI Shorts Studio", "Studio")
+        try:
+            settings = apply_preferences(settings, json.loads(store.value("preferences", "{}")))
+        except (TypeError, AttributeError, ValueError):
+            LOGGER.warning("Ignoring invalid desktop preferences")
+        window = StudioWindow(settings, store)
+    except (OSError, ValueError) as exc:
+        QMessageBox.critical(None, "AI Shorts Studio", str(exc))
+        return 1
+    window.show()
+    result = app.exec()
+    window.deleteLater()
+    QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+    return result
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -183,12 +183,20 @@ def accented(value: str, selected: list[str], brand: Brand) -> str:
                   escaped, count=1, flags=re.IGNORECASE)
 
 
+def line_capacity(brand: Brand) -> int:
+    return max(10, min(brand.max_line_cells, int((1080 - brand.margin_left - brand.margin_right)
+                                              / (brand.font_size * 0.55))))
+
+
 def write_subtitles(transcript: Transcript, clip: Highlight, stem: Path, brand: Brand,
                     render: Render, family: str, glossary: list[str] | None = None) -> int:
+    cues = cues_for(transcript, clip, line_capacity(brand))
+    return write_cues(cues, clip, stem, brand, render, family, glossary)
+
+
+def write_cues(cues: list[Cue], clip: Highlight, stem: Path, brand: Brand,
+               render: Render, family: str, glossary: list[str] | None = None) -> int:
     ratio = render.width / 1080
-    cap = min(brand.max_line_cells, int((1080 - brand.margin_left - brand.margin_right)
-                                      / (brand.font_size * 0.55)))
-    cues = cues_for(transcript, clip, max(10, cap))
     with stem.with_suffix(".srt").open("w", encoding="utf-8-sig", newline="\n") as file:
         for index, cue in enumerate(cues, 1):
             file.write(f"{index}\n{clock(cue.start, False)} --> {clock(cue.end, False)}\n"

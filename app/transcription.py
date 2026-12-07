@@ -1,6 +1,7 @@
 import hashlib
 import json
 import logging
+from collections.abc import Callable
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -47,10 +48,11 @@ def model_identity(model: str) -> str:
 
 
 class Transcriber:
-    def __init__(self, settings: Settings, hardware: Hardware):
+    def __init__(self, settings: Settings, hardware: Hardware, progress: Callable[[float], None] | None = None):
         self.settings = settings
         self.hardware = hardware
         self.engine = None
+        self.progress = progress
         self.model, self.device, self.compute = whisper_profile(settings, hardware)
         self.cuda_fallback_reason = (
             hardware.cuda.detail if settings.whisper.device == "cuda" and self.device == "cpu" else None
@@ -89,6 +91,8 @@ class Transcriber:
             segments.append(Segment(start=start, end=end, text=raw.text.strip(), words=words,
                                     avg_logprob=number(raw.avg_logprob),
                                     no_speech_prob=min(1, max(0, raw.no_speech_prob))))
+            if self.progress:
+                self.progress(min(1.0, end / duration))
         return Transcript(language=info.language, language_probability=info.language_probability,
                           model=self.model, device=self.device, compute_type=self.compute,
                           cuda_fallback_reason=self.cuda_fallback_reason,

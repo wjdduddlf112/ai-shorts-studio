@@ -1,0 +1,28 @@
+"""Keep the optional Qt runtime isolated from the CLI tests."""
+
+import importlib.util
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+CASES = [
+    "test_drop_folder_dedup_and_background_progress",
+    "test_preview_displays_video_frames",
+    "test_switching_drafts_and_rendering_one_edited_clip",
+    "test_preferences_preserve_existing_config_and_validate_colors",
+    "test_watch_reuses_stability_checks_and_stops",
+    "test_edited_caption_keeps_words_when_reflowing",
+]
+
+
+@pytest.mark.parametrize("case", CASES)
+def test_desktop_workflow(case):
+    if importlib.util.find_spec("PySide6") is None:
+        pytest.skip("Install requirements-desktop.txt to run the desktop checks")
+    # The native Qt application and its worker threads are process-scoped.
+    result = subprocess.run([sys.executable, "-m", "pytest", "-q", f"tests/desktop_checks.py::{case}"],
+                            cwd=ROOT, capture_output=True, encoding="utf-8", errors="replace", timeout=40)
+    assert result.returncode == 0, result.stdout + result.stderr
