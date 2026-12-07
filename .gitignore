@@ -49,3 +49,10 @@ transcript.json
 highlights.json
 report.json
 *.log
+
+# Windows installer products and local bootstrap state
+/dist/
+/windows-proof/
+/.desktop-ready
+/.studio-installed
+/.venv-backup-*/

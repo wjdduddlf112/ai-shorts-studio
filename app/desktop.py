@@ -543,6 +543,7 @@ def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description="AI Shorts Studio Desktop")
     parser.add_argument("--config", type=Path, default=ROOT / "config" / "default.yaml")
     parser.add_argument("--brand", type=Path, default=ROOT / "config" / "brand.yaml")
+    parser.add_argument("--smoke-screenshot", type=Path, help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
     app = QApplication([sys.argv[0]])
     app.setApplicationName("AI Shorts Studio")
@@ -567,6 +568,19 @@ def main(argv=None) -> int:
         QMessageBox.critical(None, "AI Shorts Studio", str(exc))
         return 1
     window.show()
+    if args.smoke_screenshot:
+        timer = QTimer(window)
+
+        def capture_preview():
+            if window.preview.canvas.image.isNull():
+                return
+            timer.stop()
+            saved = window.grab().save(str(args.smoke_screenshot))
+            app.exit(0 if saved else 2)
+
+        timer.timeout.connect(capture_preview)
+        timer.start(100)
+        QTimer.singleShot(20000, lambda: app.exit(2))
     result = app.exec()
     window.deleteLater()
     QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)

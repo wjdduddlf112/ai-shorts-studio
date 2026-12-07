@@ -2,7 +2,8 @@
 param(
     [switch]$SkipModelDownloads,
     [switch]$WithoutOllama,
-    [switch]$Desktop
+    [switch]$Desktop,
+    [switch]$Repair
 )
 
 $ErrorActionPreference = 'Stop'
@@ -67,6 +68,19 @@ try {
     Update-StudioPath
     [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
     $candidateVenv = Join-Path $project '.venv'
+    $venvPython = Join-Path $candidateVenv 'Scripts\python.exe'
+    $reinstall = $false
+    if ($Repair -and (Test-Path -LiteralPath $candidateVenv)) {
+        if ((Test-Path -LiteralPath (Join-Path $candidateVenv 'pyvenv.cfg') -PathType Leaf) -and
+            (Test-Path -LiteralPath $venvPython -PathType Leaf) -and (Get-Python311Path $venvPython)) {
+            $reinstall = $true
+        }
+        else {
+            $backup = "$candidateVenv-backup-$([DateTime]::UtcNow.ToString('yyyyMMddHHmmssfff'))"
+            Move-Item -LiteralPath $candidateVenv -Destination $backup
+            Write-Host "Backed up the incomplete environment to $backup"
+        }
+    }
     if (-not (Test-Path -LiteralPath $candidateVenv)) {
         $python311 = Find-Python311
         if (-not $python311) {
@@ -88,11 +102,13 @@ try {
         Install-Tool 'Gyan.FFmpeg'
     }
 
-    & $python -m pip install --only-binary=:all: -r (Join-Path $project 'requirements.txt')
+    $pipOptions = @('-m', 'pip', 'install', '--only-binary=:all:')
+    if ($reinstall) { $pipOptions += '--force-reinstall' }
+    $pipOptions += @('-r', (Join-Path $project 'requirements.txt'))
+    if ($Desktop) { $pipOptions += @('-r', (Join-Path $project 'requirements-desktop.txt')) }
+    & $python @pipOptions
     if ($LASTEXITCODE -ne 0) { throw 'Could not install Python wheels. Check pip output and internet access.' }
     if ($Desktop) {
-        & $python -m pip install --only-binary=:all: -r (Join-Path $project 'requirements-desktop.txt')
-        if ($LASTEXITCODE -ne 0) { throw 'Could not install PySide6 desktop wheels.' }
         & $python -c 'from PySide6 import QtWidgets, QtMultimedia'
         if ($LASTEXITCODE -ne 0) { throw 'Could not load the PySide6 desktop runtime.' }
     }
@@ -108,6 +124,8 @@ try {
     $doctorJson | Write-Output
     if ($doctorExit -ne 0) { throw 'FFmpeg and FFprobe must be on PATH with the ass filter and libx264 encoder.' }
     $doctor = ($doctorJson | Out-String | ConvertFrom-Json)
+    Write-Host "Recommended Whisper: $($doctor.whisper.model), $($doctor.whisper.device), $($doctor.whisper.compute_type)"
+    if (-not $WithoutOllama) { Write-Host "Recommended Ollama model: $($doctor.suggested_ollama_model)" }
     if (-not $doctor.korean_font) { Write-Warning 'Install a Korean font, such as Malgun Gothic, before rendering.' }
 
     if (-not $WithoutOllama) {
