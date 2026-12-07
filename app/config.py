@@ -126,6 +126,13 @@ class Watch(ConfigModel):
     stable_seconds: float = Field(15, gt=0)
 
 
+class AutoEdit(ConfigModel):
+    intensity: Literal["off", "balanced", "strong"] = "balanced"
+    speed: float | None = Field(default=None, ge=1, le=1.5)
+    zoom: bool = False
+    emphasis: bool = True
+
+
 class Brand(ConfigModel):
     font_name: str = "auto"
     font_dir: Path | None = None
@@ -174,6 +181,7 @@ class Settings(ConfigModel):
     render: Render = Field(default_factory=Render)
     watch: Watch = Field(default_factory=Watch)
     brand: Brand = Field(default_factory=Brand)
+    edit: AutoEdit = Field(default_factory=AutoEdit)
 
 
 def read_yaml(path: Path) -> dict:

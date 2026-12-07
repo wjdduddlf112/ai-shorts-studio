@@ -16,15 +16,19 @@ from PySide6.QtWidgets import (
 
 from app.config import ROOT, Settings, load_settings
 from app.desktop_widgets import LAYOUTS, STYLE, Editor, Preview, SettingsDialog, apply_preferences, button, divider, label
+from app.desktop_youtube import ChannelDialog, DownloadDialog, PublishDialog
 from app.editing import Clip, jobs_in, read_edit, render_edit, source_captions
 from app.hardware import inspect
 from app.pipeline import Pipeline, videos_in
 from app.validation import VIDEO_SUFFIXES, json_read
 from app.watcher import Watcher
+from app.youtube_download import download
+from app.youtube_publish import Post, Publisher, metadata_for
 
 LOGGER = logging.getLogger(__name__)
 STAGES = {"inspect": "영상 확인", "transcribe": "AI 음성 분석", "review": "자막 검토", "highlight": "하이라이트 선정",
-          "layout": "화면 구성", "render": "영상 렌더링", "done": "완료"}
+          "layout": "화면 구성", "render": "영상 렌더링", "done": "완료", "download": "YouTube 다운로드",
+          "download_merge": "영상·음성 합치는 중", "upload": "YouTube 업로드", "metadata": "게시 정보 작성"}
 RESULTS = {"completed": "완료", "no_highlights": "추천 구간 없음", "failed": "오류"}
 
 
@@ -32,16 +36,19 @@ class Task(QThread):
     progress = Signal(int, str)
     source = Signal(object)
     reported = Signal(object, object)
-    succeeded = Signal(object)
     failed = Signal(str)
+    notice = Signal(str, bool)
 
     def __init__(self, operation, parent):
         super().__init__(parent)
         self.operation = operation
+        self.result = None
+        self.ok = False
 
     def run(self):
         try:
-            self.succeeded.emit(self.operation(self))
+            self.result = self.operation(self)
+            self.ok = True
         except Exception as exc:
             LOGGER.exception("Desktop task failed")
             self.failed.emit(str(exc))
@@ -69,6 +76,13 @@ class StudioWindow(QMainWindow):
         super().__init__()
         self.settings = settings
         self.store = store
+        self.publisher = Publisher()
+        try:
+            self.posting = json.loads(store.value("youtube-posting", "{}"))
+            if not isinstance(self.posting, dict):
+                self.posting = {}
+        except (TypeError, ValueError):
+            self.posting = {}
         self.queue: dict[Path, QListWidgetItem] = {}
         self.library: dict[str, list[Clip]] = {}
         self.drafts: dict[tuple[Path, str], dict] = {}
@@ -86,6 +100,9 @@ class StudioWindow(QMainWindow):
 
         self.files_button = button("파일 추가")
         self.folder_button = button("폴더 추가")
+        self.url_button = button("YouTube URL 추가")
+        self.channel_button = button("YouTube 채널")
+        self.publish_button = button("선택 쇼츠 게시")
         self.start_button = button("AI 분석 시작", primary=True)
         self.start_button.setEnabled(False)
         self.watch_button = button("자동 처리")
@@ -104,6 +121,8 @@ class StudioWindow(QMainWindow):
             view.setWordWrap(True)
             view.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.preview = Preview()
+        self.selection_method = label("", "muted")
+        self.selection_method.setWordWrap(True)
         self.editor = Editor()
         self.editor.setEnabled(False)
         self.status = label("영상 또는 폴더를 추가해 시작하세요.", "muted")
@@ -118,6 +137,9 @@ class StudioWindow(QMainWindow):
         self.build()
         self.files_button.clicked.connect(self.choose_files)
         self.folder_button.clicked.connect(self.choose_folder)
+        self.url_button.clicked.connect(self.choose_youtube)
+        self.channel_button.clicked.connect(self.youtube_channel)
+        self.publish_button.clicked.connect(self.prepare_publish)
         self.start_button.clicked.connect(self.start_queue)
         self.watch_button.toggled.connect(self.toggle_watch)
         self.settings_button.clicked.connect(self.open_settings)
@@ -141,7 +163,7 @@ class StudioWindow(QMainWindow):
         bar.setContentsMargins(20, 13, 20, 13)
         bar.addWidget(label("AI Shorts Studio", "appName"))
         bar.addStretch(1)
-        for widget in (self.watch_button, self.open_button, self.settings_button):
+        for widget in (self.watch_button, self.open_button, self.channel_button, self.settings_button):
             bar.addWidget(widget)
         outer.addWidget(header)
 
@@ -162,13 +184,16 @@ class StudioWindow(QMainWindow):
         add.addWidget(self.files_button)
         add.addWidget(self.folder_button)
         left_layout.addLayout(add)
+        left_layout.addWidget(self.url_button)
         left_layout.addWidget(self.queue_view, 2)
         left_layout.addWidget(self.start_button)
         left_layout.addWidget(divider())
         left_layout.addWidget(label("생성된 쇼츠", "title"))
         left_layout.addWidget(self.results)
         left_layout.addWidget(self.clips, 3)
+        left_layout.addWidget(self.publish_button)
         center, center_layout = panel("미리보기")
+        center_layout.addWidget(self.selection_method)
         center_layout.addWidget(self.preview, 1)
         right, right_layout = panel("쇼츠 편집")
         right.setMinimumWidth(335)
@@ -206,6 +231,150 @@ class StudioWindow(QMainWindow):
         path = QFileDialog.getExistingDirectory(self, "영상이 들어 있는 폴더 선택")
         if path:
             self.enqueue([Path(path)])
+
+    def choose_youtube(self):
+        dialog = DownloadDialog(self)
+        try:
+            if not dialog.exec():
+                return
+            url, confirmed = dialog.url.text(), dialog.confirm.isChecked()
+        finally:
+            dialog.deleteLater()
+        settings, posting = self.settings.model_copy(deep=True), self.posting.copy()
+        self.progress.setValue(0)
+        self.set_status("YouTube 다운로드 준비 중")
+
+        def work(task):
+            path = download(url, settings.paths.input, confirmed, task.progress.emit)
+            self.process_source(task, build_pipeline(settings, task.progress.emit), path, settings, posting)
+
+        self.launch(work)
+
+    def save_posting(self, values: dict):
+        self.posting = values
+        self.store.setValue("youtube-posting", json.dumps(values))
+        self.store.sync()
+
+    def youtube_channel(self):
+        try:
+            channel = self.publisher.vault.read("account").get("channel", {})
+            history = self.publisher.history()
+        except (OSError, ValueError) as exc:
+            self.set_status(f"로컬 YouTube 정보를 읽을 수 없습니다. {exc}", True)
+            return
+        dialog = ChannelDialog(channel, self.posting, history, self)
+        try:
+            if not dialog.exec():
+                return
+            action, client_path, values = dialog.action, dialog.client_path, dialog.values()
+        finally:
+            dialog.deleteLater()
+        if action == "connect":
+            self.set_status("브라우저에서 Google에 로그인하고 YouTube 채널을 선택하세요.")
+
+            def connected(result):
+                self.save_posting({})
+                self.set_status(f"YouTube 채널 연결 완료 · {result['title']}")
+
+            self.launch(lambda _: self.publisher.account.connect(client_path), connected)
+        elif action == "disconnect":
+            def disconnected(_):
+                self.save_posting({})
+                self.set_status("YouTube 채널 연결을 해제했습니다.")
+
+            self.launch(lambda _: self.publisher.account.disconnect(), disconnected)
+        else:
+            self.save_posting(values)
+            self.set_status("YouTube 게시 설정을 저장했습니다.")
+
+    @staticmethod
+    def publishing_metadata(path, title, summary, settings):
+        subtitles = path.with_suffix(".srt")
+        lines = subtitles.read_text(encoding="utf-8-sig").splitlines() if subtitles.is_file() else []
+        captions = " ".join(line for line in lines if line.strip() and not line.isdecimal() and " --> " not in line)
+        return metadata_for(title, summary, captions, settings)
+
+    def prepare_publish(self):
+        clip, directory = self.active, self.active_directory
+        if self.task or not clip or not directory:
+            return
+        if (clip.job, clip.stem) in self.drafts:
+            self.set_status("편집을 반영하려면 쇼츠를 재렌더링한 뒤 게시하세요.", True)
+            return
+        try:
+            channel = self.publisher.vault.read("account").get("channel")
+            if not channel:
+                self.set_status("YouTube 채널 메뉴에서 먼저 채널을 연결하세요.", True)
+                return
+            edit = read_edit(clip, directory, self.settings.brand.show_title)
+        except (OSError, ValueError) as exc:
+            self.set_status(str(exc), True)
+            return
+        path = directory / (clip.stem + ".mp4")
+        settings = self.settings.model_copy(deep=True)
+        self.progress.setValue(0)
+        self.set_status("YouTube 게시 정보 준비 중")
+
+        def work(task):
+            task.progress.emit(15, "metadata")
+            previous = self.publisher.previous_post(path, channel["id"])
+            if previous:
+                return previous.metadata, "이전 업로드 설정을 불러왔습니다.", previous
+            draft, note = self.publishing_metadata(path, edit.title, clip.highlight.summary, settings)
+            return draft, note, None
+
+        def confirm(result):
+            metadata, note, previous = result
+            dialog = PublishDialog(metadata, f"{edit.title} · {note}", channel, self, previous)
+            try:
+                if not dialog.exec():
+                    self.set_status("YouTube 게시를 취소했습니다.")
+                    return
+                post = dialog.result_post
+            finally:
+                dialog.deleteLater()
+            self.progress.setValue(0)
+            self.launch(lambda task: self.publisher.publish(path, post, channel["id"], task.progress.emit),
+                        lambda receipt: self.set_status(self.youtube_receipt(receipt)))
+
+        self.launch(work, confirm)
+
+    @staticmethod
+    def youtube_receipt(receipt):
+        from app.desktop_youtube import PRIVACY
+
+        status = ("이미 업로드된 영상" if receipt["duplicate"] else
+                  "YouTube 예약 완료" if receipt["scheduled"] else "YouTube 업로드 완료")
+        actual = receipt.get("actual_privacy")
+        if actual in PRIVACY and actual != receipt["privacy"]:
+            status += f" · 실제 공개 범위 {PRIVACY[actual]}"
+        if receipt["scheduled"] and not receipt.get("actual_schedule"):
+            status = "YouTube 업로드 완료 · 예약 상태를 YouTube Studio에서 확인하세요"
+        return f"{status} · https://youtu.be/{receipt['video_id']}"
+
+    def auto_post(self, task, report, settings, posting):
+        if posting.get("enabled") is not True or report["status"] != "completed" or report.get("skipped_duplicate"):
+            return
+        channel = posting.get("channel_id")
+        if not channel or not isinstance(posting.get("made_for_kids"), bool):
+            task.notice.emit("자동 게시 채널과 시청 대상 설정을 확인하세요.", True)
+            return
+        try:
+            directory = Path(report["output"])
+            for clip in report["clips"]:
+                path = directory / next(name for name in clip["files"] if name.endswith(".mp4"))
+                task.progress.emit(5, "metadata")
+                previous = self.publisher.previous_post(path, channel)
+                if previous:
+                    post = previous
+                else:
+                    metadata, _ = self.publishing_metadata(path, clip["title"], clip.get("summary", ""), settings)
+                    post = Post(metadata=metadata, privacy=posting.get("privacy", "private"),
+                                made_for_kids=posting["made_for_kids"])
+                receipt = self.publisher.publish(path, post, channel, task.progress.emit)
+                task.notice.emit(self.youtube_receipt(receipt), False)
+        except (OSError, RuntimeError, ValueError) as exc:
+            task.notice.emit(f"자동 게시를 중단했습니다. YouTube 게시 이력에서 확인하세요. {exc}", True)
 
     def enqueue(self, paths: list[Path]):
         count = 0
@@ -254,6 +423,9 @@ class StudioWindow(QMainWindow):
         idle = self.task is None
         self.start_button.setEnabled(idle and not self.watch_button.isChecked() and bool(self.pending()))
         self.settings_button.setEnabled(idle and not self.watch_button.isChecked())
+        self.url_button.setEnabled(idle and not self.watch_button.isChecked())
+        self.channel_button.setEnabled(idle and not self.watch_button.isChecked())
+        self.publish_button.setEnabled(idle and self.active is not None)
         self.editor.render_button.setEnabled(idle and self.active is not None and self.active.source.is_file())
 
     def launch(self, operation, on_result=None):
@@ -266,9 +438,8 @@ class StudioWindow(QMainWindow):
         task.source.connect(self.source_started, queued)
         task.reported.connect(self.report_received, queued)
         task.failed.connect(self.task_error, queued)
-        if on_result:
-            task.succeeded.connect(on_result, queued)
-        task.finished.connect(self.task_finished, queued)
+        task.notice.connect(self.set_status, queued)
+        task.finished.connect(lambda: self.task_finished(task, on_result), queued)
         task.finished.connect(task.deleteLater)
         self.update_buttons()
         task.start()
@@ -283,20 +454,25 @@ class StudioWindow(QMainWindow):
         if not paths or self.task:
             return
         settings = self.settings.model_copy(deep=True)
+        posting = self.posting.copy()
         self.set_status("분석 준비 중")
         self.progress.setValue(0)
 
         def work(task):
             pipeline = build_pipeline(settings, task.progress.emit)
             for path in paths:
-                task.source.emit(path)
-                try:
-                    report = pipeline.run(path)
-                except (OSError, ValueError, RuntimeError) as exc:
-                    report = {"status": "failed", "error": str(exc)}
-                task.reported.emit(path, report)
+                self.process_source(task, pipeline, path, settings, posting)
 
         self.launch(work)
+
+    def process_source(self, task, pipeline, path, settings, posting):
+        task.source.emit(path)
+        try:
+            report = pipeline.run(path)
+        except (OSError, ValueError, RuntimeError) as exc:
+            report = {"status": "failed", "error": str(exc)}
+        task.reported.emit(path, report)
+        self.auto_post(task, report, settings, posting)
 
     def toggle_watch(self, enabled: bool):
         if enabled:
@@ -313,6 +489,7 @@ class StudioWindow(QMainWindow):
         if self.task or not self.watch_button.isChecked():
             return
         settings = self.settings.model_copy(deep=True)
+        posting = self.posting.copy()
         previous = self.watcher
 
         def work(task):
@@ -323,6 +500,7 @@ class StudioWindow(QMainWindow):
                 reports = watcher.poll(videos_in(watcher.input), time.monotonic(), task.source.emit)
                 for report in reports:
                     task.reported.emit(Path(report["source"]), report)
+                    self.auto_post(task, report, settings, posting)
                 return watcher
             finally:
                 watcher.pipeline.progress = None
@@ -340,7 +518,7 @@ class StudioWindow(QMainWindow):
         self.set_status(f"{path.name} · 영상 확인")
 
     def update_progress(self, value: int, stage: str):
-        self.progress.setValue(max(self.progress.value(), value))
+        self.progress.setValue(value if stage in ("upload", "metadata") else max(self.progress.value(), value))
         name = f"{self.current_source.name} · " if self.current_source else ""
         self.set_status(name + STAGES.get(stage, stage))
 
@@ -355,15 +533,18 @@ class StudioWindow(QMainWindow):
         elif status == "failed":
             self.set_status(f"{path.name} · {report.get('error', title)}", True)
         else:
-            self.set_status(f"{path.name} · {title}")
+            detail = self.review_label(report.get("highlights", {}))
+            self.set_status(" · ".join(item for item in (path.name, title, detail) if item))
 
-    def task_finished(self):
+    def task_finished(self, task, on_result):
         self.task = None
         self.current_source = None
         if self.latest_result:
             self.refresh_results(self.latest_result if not self.drafts else None)
             self.latest_result = None
         self.update_buttons()
+        if on_result and task.ok:
+            on_result(task.result)
 
     def refresh_results(self, preferred: str | None = None, stem: str | None = None):
         current = preferred or self.results.currentData()
@@ -395,6 +576,10 @@ class StudioWindow(QMainWindow):
                     saved = json_read(version / "edit.json")
                     title = saved["title"]
                     duration = saved["end"] - saved["start"]
+                    summary = json_read(version / "report.json").get("timeline", {})
+                else:
+                    summary = json_read(clip.job / f"{clip.stem}.source.json")["timeline"]
+                duration = summary.get("duration", duration)
             except (OSError, ValueError, KeyError, TypeError):
                 pass
             item = QListWidgetItem(f"{title}\n{duration:.2f}초")
@@ -412,12 +597,26 @@ class StudioWindow(QMainWindow):
         if not self.active:
             self.active_directory = None
             self.editor.setEnabled(False)
+            self.selection_method.clear()
             self.preview.show_video(None)
+            self.update_buttons()
             return
         clip = self.active
         directory = clip.latest()
         self.active_directory = directory
         self.preview.show_video(directory / (clip.stem + ".mp4"))
+        try:
+            review = json_read(clip.job / "report.json").get("highlights", {})
+            details = self.review_label(review) or ("로컬 LLM 선정" if clip.highlight.method == "ollama" else "규칙 기반 선정")
+            report_file = (directory / "report.json" if directory != clip.job else clip.job / f"{clip.stem}.source.json")
+            if report_file.is_file():
+                edits = json_read(report_file).get("timeline", {})
+                if edits:
+                    details += f" · 적용 {edits['speed']:g}× · 추천 {edits['recommended']:g}×"
+            self.selection_method.setText(details)
+            self.selection_method.setToolTip(details)
+        except (OSError, ValueError, TypeError, KeyError):
+            self.selection_method.clear()
         try:
             edit = read_edit(clip, directory, self.settings.brand.show_title)
             self.editor.populate(edit.model_dump(), clip.source_duration)
@@ -436,6 +635,20 @@ class StudioWindow(QMainWindow):
             self.editor.setEnabled(False)
             self.set_status(f"편집 정보를 읽을 수 없습니다. {exc}", True)
         self.update_buttons()
+
+    @staticmethod
+    def review_label(report):
+        problems = report.get("fallback_reasons", [])
+        model = report.get("model")
+        if report.get("local_review_ran"):
+            mode = f"로컬 LLM {model} 사용"
+        elif problems:
+            mode = "로컬 LLM 미사용"
+        elif report.get("mode") == "rules":
+            mode = "규칙 기반 모드"
+        else:
+            return ""
+        return mode + (f" · 규칙 기반 전환 원인 {problems[0]}" if problems else "")
 
     @staticmethod
     def version_label(clip: Clip, directory: Path) -> str:

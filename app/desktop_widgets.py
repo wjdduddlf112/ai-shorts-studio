@@ -11,7 +11,7 @@ from PySide6.QtWidgets import (
     QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
 )
 
-from app.config import Settings
+from app.config import AutoEdit, Settings
 from app.editing import Edit
 
 LAYOUTS = {"auto": "자동 선택", "face_focus": "얼굴 중심", "presentation": "슬라이드 + PIP",
@@ -261,6 +261,55 @@ class Preview(QWidget):
             self.player.setAudioOutput(None)
 
 
+class EditOptions(QWidget):
+    changed = Signal()
+
+    def __init__(self, options: AutoEdit):
+        super().__init__()
+        self.intensity = QComboBox()
+        for title, value in (("효과 끄기", "off"), ("균형", "balanced"), ("강하게", "strong")):
+            self.intensity.addItem(title, value)
+        self.speed = QComboBox()
+        self.speed.addItem("자동 추천", None)
+        for step in range(100, 151, 5):
+            self.speed.addItem(f"{step / 100:.2f}×", step / 100)
+        self.zoom = QCheckBox("도입부 확대")
+        self.emphasis = QCheckBox("핵심 자막 강조")
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(4)
+        controls, toggles = QHBoxLayout(), QHBoxLayout()
+        self.intensity.setAccessibleName("편집 강도")
+        self.speed.setAccessibleName("재생 속도")
+        controls.addWidget(label("편집 강도", "muted"))
+        controls.addWidget(self.intensity, 1)
+        controls.addWidget(label("속도", "muted"))
+        controls.addWidget(self.speed, 1)
+        toggles.addWidget(self.zoom)
+        toggles.addWidget(self.emphasis)
+        toggles.addStretch()
+        layout.addLayout(controls)
+        layout.addLayout(toggles)
+        self.populate(options)
+        for signal in (self.intensity.currentIndexChanged, self.speed.currentIndexChanged,
+                       self.zoom.toggled, self.emphasis.toggled):
+            signal.connect(self.changed)
+
+    def populate(self, options: AutoEdit):
+        self.intensity.setCurrentIndex(self.intensity.findData(options.intensity))
+        index = self.speed.findData(options.speed)
+        if index == -1 and options.speed is not None:
+            self.speed.addItem(f"{options.speed:g}×", options.speed)
+            index = self.speed.count() - 1
+        self.speed.setCurrentIndex(max(0, index))
+        self.zoom.setChecked(options.zoom)
+        self.emphasis.setChecked(options.emphasis)
+
+    def values(self):
+        return {"intensity": self.intensity.currentData(), "speed": self.speed.currentData(),
+                "zoom": self.zoom.isChecked(), "emphasis": self.emphasis.isChecked()}
+
+
 class Editor(QWidget):
     render_requested = Signal()
     load_captions_requested = Signal()
@@ -279,6 +328,7 @@ class Editor(QWidget):
         for mode, title in LAYOUTS.items():
             self.mode.addItem(title, mode)
         self.show_title = QCheckBox("영상 상단에 제목 표시")
+        self.options = EditOptions(AutoEdit(intensity="off", speed=1))
         self.cues = QTableWidget(0, 3)
         self.cues.setAccessibleName("자막 편집 표")
         self.cues.setHorizontalHeaderLabels(["시작(초)", "종료(초)", "자막"])
@@ -317,6 +367,7 @@ class Editor(QWidget):
         layout.addWidget(label("화면 구성", "muted"))
         layout.addWidget(self.mode)
         layout.addWidget(self.show_title)
+        layout.addWidget(self.options)
         layout.addWidget(divider())
         layout.addWidget(label("자막", "title"))
         layout.addWidget(label("원본 영상의 시각을 기준으로 편집합니다.", "muted"))
@@ -331,7 +382,8 @@ class Editor(QWidget):
         layout.addWidget(self.render_button)
 
         for signal in (self.title.textChanged, self.start.valueChanged, self.end.valueChanged,
-                       self.mode.currentIndexChanged, self.show_title.toggled, self.cues.itemChanged):
+                       self.mode.currentIndexChanged, self.show_title.toggled, self.cues.itemChanged,
+                       self.options.changed):
             signal.connect(self._changed)
 
     @staticmethod
@@ -359,6 +411,7 @@ class Editor(QWidget):
             self.end.setValue(data["end"])
             self.mode.setCurrentIndex(self.mode.findData(data["layout"]))
             self.show_title.setChecked(data["show_title"])
+            self.options.populate(AutoEdit.model_validate(data.get("options", {"intensity": "off", "speed": 1})))
             self.load_rows(data["captions"])
         finally:
             self.loading = False
@@ -372,6 +425,7 @@ class Editor(QWidget):
         return {
             "title": self.title.text(), "start": self.start.value(), "end": self.end.value(),
             "layout": self.mode.currentData(), "show_title": self.show_title.isChecked(),
+            "options": self.options.values(),
             "captions": [{key: self.cues.item(row, column).text() if self.cues.item(row, column) else ""
                           for column, key in enumerate(("start", "end", "text"))}
                          for row in range(self.cues.rowCount())],
@@ -436,6 +490,7 @@ class SettingsDialog(QDialog):
         self.review.setChecked(settings.brand.review_with_ollama)
         self.normalize = QCheckBox("렌더링 시 음량 정규화")
         self.normalize.setChecked(settings.render.normalize_audio)
+        self.options = EditOptions(settings.edit)
         form = QFormLayout(self)
         form.setContentsMargins(20, 20, 20, 20)
         for title, widget in (("Whisper 모델", self.model), ("연산 장치", self.device),
@@ -446,6 +501,7 @@ class SettingsDialog(QDialog):
         form.addRow("강조 색", self.color_row(self.accent_color))
         form.addRow(self.review)
         form.addRow(self.normalize)
+        form.addRow(self.options)
         self.error = label("", "error")
         self.error.setWordWrap(True)
         form.addRow(self.error)
@@ -479,7 +535,7 @@ class SettingsDialog(QDialog):
                           "margin_bottom": self.margin.value(), "text_color": self.text_color.text().strip(),
                           "accent_color": self.accent_color.text().strip(),
                           "review_with_ollama": self.review.isChecked()},
-                "render": {"normalize_audio": self.normalize.isChecked()}}
+                "render": {"normalize_audio": self.normalize.isChecked()}, "edit": self.options.values()}
 
     def accept(self):
         values = self.values()
@@ -496,6 +552,6 @@ class SettingsDialog(QDialog):
 
 def apply_preferences(settings: Settings, preferences: dict) -> Settings:
     data = settings.model_dump()
-    for section in ("whisper", "highlights", "brand", "render"):
+    for section in ("whisper", "highlights", "brand", "render", "edit"):
         data[section].update(preferences.get(section, {}))
     return Settings.model_validate(data)

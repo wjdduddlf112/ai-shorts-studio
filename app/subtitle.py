@@ -195,7 +195,8 @@ def write_subtitles(transcript: Transcript, clip: Highlight, stem: Path, brand: 
 
 
 def write_cues(cues: list[Cue], clip: Highlight, stem: Path, brand: Brand,
-               render: Render, family: str, glossary: list[str] | None = None) -> int:
+               render: Render, family: str, glossary: list[str] | None = None, *,
+               emphasis: bool = True, duration: float | None = None) -> int:
     ratio = render.width / 1080
     with stem.with_suffix(".srt").open("w", encoding="utf-8-sig", newline="\n") as file:
         for index, cue in enumerate(cues, 1):
@@ -220,14 +221,15 @@ def write_cues(cues: list[Cue], clip: Highlight, stem: Path, brand: Brand,
             title_cap = int((1080 - brand.margin_left - brand.margin_right) / (brand.title_size * 0.60))
             parts = list(split_long(Token(0, 1, clip.title), title_cap))[:2]
             title = r"\N".join(ass_text(part.text.strip()) for part in parts)
-            file.write(f"Dialogue: 0,0:00:00.00,{clock(min(3, clip.end - clip.start), True)},Title,,0,0,0,,{title}\n")
-        emphasis = brand.keywords or [*(glossary or []), *(tag.lstrip("#") for tag in clip.hashtags)]
+            title_end = min(3, duration if duration is not None else clip.end - clip.start)
+            file.write(f"Dialogue: 0,0:00:00.00,{clock(title_end, True)},Title,,0,0,0,,{title}\n")
+        terms = brand.keywords or [*(glossary or []), *(tag.lstrip("#") for tag in clip.hashtags)]
         for cue in cues:
             parts = []
             used_accent = False
             for line in cue.lines:
                 raw = ass_text(line)
-                marked = raw if used_accent else accented(line, emphasis or keywords(line), brand)
+                marked = raw if used_accent or not emphasis else accented(line, terms or keywords(line), brand)
                 used_accent |= marked != raw
                 parts.append(marked)
             value = r"\N".join(parts)

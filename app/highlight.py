@@ -25,6 +25,7 @@ PRIOR_CONTEXT = re.compile(r"^(아까|방금|앞서|앞에서|지난 영상|이�
 INTRO = re.compile(r"^(안녕하십니까|안녕하세요|반갑습니다|구독과 좋아요|오늘 영상에서는)")
 INTRO_NAME = re.compile(r"^(?:저는\s+)?[가-힣]{2,5}(?:입니다|라고 합니다)[.!]?$")
 HOOK = re.compile(r"[?？]|이유|방법|핵심|차이|문제|예를 들|중요|사실|왜|어떻게")
+TAKEAWAY = re.compile(r"정리하면|결국|따라서|핵심은|결론|마지막으로|확인할 수|(?:하면|할수록).{2,24}(?:됩니다|있습니다)")
 TOKENS = re.compile(r"(?u)[^\W_]{2,}")
 STOP = {"그리고", "하지만", "그래서", "그런데", "있는", "하는", "것이", "있습니다", "합니다", "입니다",
         "대한", "때문에", "있도록", "정말", "이렇게", "이것은", "그것은", "합니다만", "에서",
@@ -136,7 +137,6 @@ def options_for(units: list[Unit], start: int, end: int, limits: Highlights) -> 
                 and (INTRO.search(first_unit.text)
                      or (first_unit.start < 8 and INTRO_NAME.fullmatch(first_unit.text)))):
             continue
-        spoken = set()
         for last in range(first, end):
             final = units[last]
             duration = final.end - first_unit.start
@@ -144,10 +144,6 @@ def options_for(units: list[Unit], start: int, end: int, limits: Highlights) -> 
                 break
             if last > first and final.start - units[last - 1].end > 6:
                 break
-            sentence = tuple(TOKENS.findall(final.text.casefold()))
-            if len(sentence) >= 6 and sentence in spoken:
-                break
-            spoken.add(sentence)
             if duration < limits.min_seconds or not boundary(units, last):
                 continue
             text = " ".join(unit.text for unit in units[first:last + 1])
@@ -161,6 +157,11 @@ def options_for(units: list[Unit], start: int, end: int, limits: Highlights) -> 
             score = 42 + min(14, len(set(words)) / 2) + min(8, 3 * voiced / duration)
             score += (12 if preferred else 0) - abs(duration - target) / 6
             score += 10 if HOOK.search(first_unit.text[:32]) else 0
+            score += 6 if TAKEAWAY.search(final.text) else 0
+            score -= 7 if final.text.rstrip().endswith(("?", "？")) else 0
+            if last > first:
+                sentence_keys = [tuple(TOKENS.findall(unit.text.casefold())) for unit in units[first:last + 1]]
+                score -= min(12, 5 * (len(sentence_keys) - len(set(sentence_keys))))
             score -= 9 if WEAK_START.search(first_unit.text) else 0
             score -= 17 if INTRO.search(first_unit.text) else 0
             options.append(Option(first, last, first_unit.start, final.end, max(0, min(100, score))))
@@ -228,7 +229,7 @@ def result_for(units: list[Unit], option: Option, pick: Selection | None) -> Hig
 
 
 def model_review(ollama: Ollama, model: str, units: list[Unit], start: int, end: int,
-                 options: list[Option], limits: Highlights) -> list[Highlight]:
+                 options: list[Option], limits: Highlights, outline: list[dict] | None = None) -> list[Highlight]:
     offered = {option.id: option for option in shortlist(options)}
     evidence = {i: units[i].text for i in range(start, end)}
     choices = [{"id": opt.id, "secs": round(opt.end - opt.start), "units": [opt.first, opt.last]}
@@ -236,6 +237,8 @@ def model_review(ollama: Ollama, model: str, units: list[Unit], start: int, end:
     prompt = f"""Select 0 to {limits.max_clips} independent Korean shorts using ONLY the supplied candidate ids.
 Prefer {limits.preferred_min:g} to {limits.preferred_max:g} seconds whenever the context stays coherent.
 Choose clips that begin with an intelligible point, deliver a concrete explanation, and reach a conclusion.
+Use the full-video outline and neighboring lines to understand the topic and identify missing context.
+They are context only. The clip must contain its own setup, evidence and payoff.
 Reject greetings, missing setup, unresolved pronouns that require a previous clip, and repeated explanations.
 For screen instructions, use only context within the audible candidate; do not assume what a control does.
 Return an empty list if no candidate meets these requirements. Do not fill a quota.
@@ -245,7 +248,10 @@ preserves context, concise. Include title_unit and 1 to 3 summary_units as integ
 inside that candidate. The transcript lines are indexed. Keep the speaker's meaning.
 Output example: {{"picks":[{{"id":"0-2","scores":[7,8,8,7,7,9,8],"title_unit":0,"summary_units":[0,2]}}]}}
 """
-    prompt += json.dumps({"candidates": choices, "transcript": evidence}, ensure_ascii=False)
+    neighbors = {i: take_words(units[i].text, 95) for i in [*range(max(0, start - 2), start),
+                                                          *range(end, min(len(units), end + 2))]}
+    prompt += json.dumps({"candidates": choices, "transcript": evidence, "neighboring_lines": neighbors,
+                          "video_outline": outline or []}, ensure_ascii=False)
     response = Review.model_validate(ollama.select(model, prompt, Review.model_json_schema()))
     results = []
     for pick in response.picks:
@@ -306,22 +312,40 @@ def discover(transcript: Transcript, settings: Settings, hardware: Hardware) -> 
     problems = []
     collected = []
     used_ai = False
+    reviewed_windows, rule_windows = 0, 0
     units = speech_units(transcript)
-    if conf.mode == "auto" and not active and units:
-        problems.append(f"Local model unavailable: {model}")
+    outline = transcript_outline(units) if active else []
     for start, end in windows(units, conf.max_seconds):
         options = options_for(units, start, end, conf)
         if not options:
             continue
         if active:
             try:
-                collected.extend(model_review(ollama, model, units, start, end, options, conf))
+                collected.extend(model_review(ollama, model, units, start, end, options, conf, outline))
+                reviewed_windows += 1
                 used_ai = True
                 continue
             except (OllamaError, ValidationError) as exc:
                 LOGGER.warning("Local highlight review failed. Trying rules: %s", exc)
                 problems.append(str(exc))
                 active = False
+        if conf.mode == "auto" and not problems:
+            problems.append(f"Local model unavailable: {model}")
+        rule_windows += 1
         collected.extend(result_for(units, option, None) for option in shortlist(options))
     return rank(collected, conf, units), {"model": model if used_ai else None, "fallback_reasons": problems,
-                                    "mode": conf.mode, "local_review_ran": used_ai}
+                                    "mode": conf.mode, "local_review_ran": used_ai,
+                                    "reviewed_windows": reviewed_windows, "rule_windows": rule_windows}
+
+
+def transcript_outline(units: list[Unit]) -> list[dict]:
+    size = max(1, (len(units) + 5) // 6)
+    outline = []
+    for start in range(0, len(units), size):
+        section = units[start:start + size]
+        opening = section[0]
+        takeaway = next((item for item in reversed(section) if TAKEAWAY.search(item.text)), section[-1])
+        outline.append({"time": round(opening.start), "opening": take_words(opening.text, 52),
+                        "takeaway": take_words(takeaway.text, 52),
+                        "topics": keywords(" ".join(item.text for item in section))[:3]})
+    return outline

@@ -18,15 +18,16 @@ from app.layout import choose
 from app.local_llm import Ollama
 from app.media import probe
 from app.renderer import render
-from app.subtitle import font_name, write_subtitles
+from app.subtitle import cues_for, font_name, line_capacity, write_cues
 from app.subtitle_review import review_subtitles
 from app.transcription import Transcriber, model_identity
+from app.timeline import editing_plan
 from app.validation import (
     VIDEO_SUFFIXES, digest_file, file_lock, file_snapshot, json_read, json_write, safe_stem,
 )
 
 LOGGER = logging.getLogger(__name__)
-PIPELINE_VERSION = 5
+PIPELINE_VERSION = 6
 Progress = Callable[[int, str], None]
 
 
@@ -189,19 +190,28 @@ class Pipeline:
             self._update(57 + int(40 * (index - 1) / len(clips)), "layout")
             plan = choose(source, info, clip.start, clip.end, self.settings.layout)
             clip.layout = plan.mode
-            count = write_subtitles(reviewed, clip, target / name, brand, self.settings.render, family,
-                                    list(self.settings.whisper.glossary))
+            timeline = editing_plan(source, info, clip, transcript, self.settings.edit)
+            source_cues = cues_for(reviewed, clip, line_capacity(brand))
+            count = write_cues(timeline.captions(source_cues), clip, target / name, brand, self.settings.render,
+                               family, list(self.settings.whisper.glossary), emphasis=self.settings.edit.emphasis,
+                               duration=timeline.duration)
+            json_write(target / f"{name}.source.json", {
+                "options": self.settings.edit.model_dump(), "timeline": timeline.data(),
+                "captions": [{"start": round(cue.start + clip.start, 3), "end": round(cue.end + clip.start, 3),
+                              "text": " ".join(cue.lines)} for cue in source_cues],
+            })
             def encoding(fraction: float) -> None:
                 self._update(57 + int(40 * (index - 1 + fraction) / len(clips)), "render")
 
             if self.progress:
                 encoding(0)
             metadata = render(source, info, clip, plan, target, name, self.settings,
-                              progress=encoding if self.progress else None)
+                              progress=encoding if self.progress else None, timeline=timeline)
             report["clips"].append({
-                "title": clip.title, "start": clip.start, "end": clip.end, "duration": clip.end - clip.start,
-                "files": [name + suffix for suffix in (".mp4", ".srt", ".ass")],
+                "title": clip.title, "summary": clip.summary, "start": clip.start, "end": clip.end, "duration": timeline.duration,
+                "files": [name + suffix for suffix in (".mp4", ".srt", ".ass", ".source.json")],
                 "subtitle_cues": count, "layout": plan.mode, "layout_reason": plan.reason,
+                "timeline": timeline.data(),
                 "verified_output": metadata,
             })
         json_write(target / "highlights.json", [clip.model_dump(mode="json") for clip in clips])

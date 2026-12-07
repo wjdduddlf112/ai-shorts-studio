@@ -24,6 +24,9 @@ models/*
 *.p12
 id_rsa
 id_ed25519
+client_secret*.json
+youtube-credentials*.json
+youtube-token*.json
 
 # Media and model files created or copied outside the standard folders
 *.mp4

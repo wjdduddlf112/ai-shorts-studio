@@ -2,7 +2,7 @@ name: Windows desktop
 
 on:
   push:
-    branches: [main, 'phase4/**']
+    branches: [main, 'phase4/**', 'phase5/**']
   pull_request:
     branches: [main]
   workflow_dispatch:

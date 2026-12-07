@@ -12,7 +12,7 @@ from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from app.config import Settings
+from app.config import AutoEdit, Settings
 from app.layout import choose
 from app.media import probe
 from app.pipeline import Progress
@@ -20,6 +20,7 @@ from app.renderer import render
 from app.subtitle import (
     Cue, Token, caption_lines, cells, cues_for, font_name, line_capacity, split_long, write_cues,
 )
+from app.timeline import editing_plan
 from app.validation import Highlight, Transcript, digest_file, file_lock, file_snapshot, json_read, json_write
 
 LayoutMode = Literal["auto", "face_focus", "presentation", "original_fit"]
@@ -48,6 +49,7 @@ class Edit(BaseModel):
     layout: LayoutMode = "auto"
     show_title: bool = False
     captions: list[Caption]
+    options: AutoEdit = Field(default_factory=lambda: AutoEdit(intensity="off", speed=1))
 
     @model_validator(mode="after")
     def validate_timeline(self):
@@ -121,6 +123,11 @@ def read_edit(clip: Clip, directory: Path, show_title: bool) -> Edit:
     if directory != clip.job:
         return Edit.model_validate(json_read(directory / "edit.json"))
     highlight = clip.highlight
+    source = directory / f"{clip.stem}.source.json"
+    if source.is_file():
+        data = json_read(source)
+        return Edit(title=highlight.title, start=highlight.start, end=highlight.end, layout=highlight.layout,
+                    show_title=show_title, captions=data["captions"], options=data["options"])
     captions = []
     path = directory / (clip.stem + ".srt")
     if path.is_file():
@@ -196,6 +203,9 @@ def render_edit(clip: Clip, edit: Edit, settings: Settings, progress: Progress |
     plan = choose(clip.source, info, edit.start, edit.end, settings.layout)
     highlight = clip.highlight.model_copy(update={"title": edit.title, "start": edit.start,
                                                   "end": edit.end, "layout": plan.mode})
+    transcript_file = clip.job / "transcript.json"
+    transcript = (Transcript.model_validate(json_read(transcript_file)) if transcript_file.is_file() else None)
+    timeline = editing_plan(clip.source, info, highlight, transcript, edit.options)
     clip.versions.mkdir(parents=True, exist_ok=True)
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%f")
     target = clip.versions / f"v{stamp}-{uuid4().hex[:8]}"
@@ -203,12 +213,13 @@ def render_edit(clip: Clip, edit: Edit, settings: Settings, progress: Progress |
         with TemporaryDirectory(prefix=".render-", dir=clip.versions) as temp:
             generated = Path(temp) / "result"
             generated.mkdir()
-            captions = edited_cues(edit, line_capacity(settings.brand))
+            captions = timeline.captions(edited_cues(edit, line_capacity(settings.brand)))
             count = write_cues(captions, highlight, generated / clip.stem, settings.brand,
-                               settings.render, family, list(settings.whisper.glossary))
+                               settings.render, family, list(settings.whisper.glossary),
+                               emphasis=edit.options.emphasis, duration=timeline.duration)
             update(20, "render")
             metadata = render(clip.source, info, highlight, plan, generated, clip.stem, settings,
-                              metadata_title=edit.title,
+                              metadata_title=edit.title, timeline=timeline,
                               progress=(lambda value: update(20 + int(76 * value), "render")) if progress else None)
             if file_snapshot(clip.source) != snapshot:
                 raise ValueError("렌더링 중 원본 영상이 바뀌었습니다.")
@@ -216,6 +227,7 @@ def render_edit(clip: Clip, edit: Edit, settings: Settings, progress: Progress |
             json_write(generated / "report.json", {
                 "source": str(clip.source), "source_sha256": clip.source_hash, "subtitle_cues": count,
                 "clip": highlight.model_dump(mode="json"), "layout_reason": plan.reason,
+                "timeline": timeline.data(),
                 "verified_output": metadata,
             })
             if (generated / "fonts").exists():

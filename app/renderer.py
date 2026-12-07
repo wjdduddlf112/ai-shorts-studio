@@ -9,6 +9,7 @@ from app.config import Region, Render, Settings
 from app.hardware import available_threads
 from app.layout import LayoutPlan
 from app.media import Media, MediaError, command, encode_with_progress, probe
+from app.timeline import Timeline
 from app.validation import Highlight
 
 AUDIO_BASE = "aresample=48000:async=1:first_pts=0,aformat=channel_layouts=stereo"
@@ -72,14 +73,17 @@ def video_graph(info: Media, plan: LayoutPlan, settings: Settings) -> list[str]:
     return graph
 
 
-def audio_filter(inputs: list[str], stream: int, duration: float, conf: Render) -> tuple[str, dict]:
+def audio_filter(inputs: list[str], stream: int, duration: float, conf: Render,
+                 edits: list[str] | None = None) -> tuple[str, dict]:
     base = AUDIO_BASE + ",apad"
     if not conf.normalize_audio:
         return base, {"status": "disabled"}
     target = f"loudnorm=I={conf.integrated_lufs:g}:TP={conf.true_peak_dbtp:g}:LRA=11"
     tail = f"{base},atrim=duration={duration:.6f},{target}"
-    output = command([*inputs, "-map", f"0:{stream}", "-vn", "-af", tail + ":print_format=json",
-                      "-f", "null", "-"], timeout=120, stderr=True)
+    analyze = tail + ":print_format=json"
+    filters = (["-filter_complex", ";".join([*edits, f"[edited_audio]{analyze}[measure]"]), "-map", "[measure]"]
+               if edits else ["-map", f"0:{stream}", "-vn", "-af", analyze])
+    output = command([*inputs, *filters, "-f", "null", "-"], timeout=120, stderr=True)
     objects = re.findall(r"\{[^{}]+\}", output)
     try:
         stats = json.loads(objects[-1])
@@ -94,6 +98,31 @@ def audio_filter(inputs: list[str], stream: int, duration: float, conf: Render) 
                                            "input_true_peak_dbtp": measured[1],
                                            "target_lufs": conf.integrated_lufs,
                                            "target_true_peak_dbtp": conf.true_peak_dbtp}
+
+
+def time_filters(source: str, timeline: Timeline, audio: bool) -> list[str]:
+    kind = "audio" if audio else "video"
+    key = "a" if audio else "v"
+    parts = len(timeline.spans)
+    initial = "asetpts=PTS-STARTPTS,apad" if audio else "null"
+    if parts == 1:
+        rate = f"atempo={timeline.speed:g}" if audio else f"setpts=(PTS-STARTPTS)/{timeline.speed:g}"
+        return [f"[{source}]{initial},{rate}[edited_{kind}]"]
+    split = f"{'a' if audio else ''}split={parts}"
+    filters = [f"[{source}]{initial},{split}" + "".join(f"[{key}in{i}]" for i in range(parts))]
+    for i, span in enumerate(timeline.spans):
+        trim = f"{'a' if audio else ''}trim=start={span.start:.6f}:end={span.end:.6f}"
+        reset = f"{'a' if audio else ''}setpts=PTS-STARTPTS"
+        fade = ""
+        if audio and i > 0:
+            fade += ",afade=t=in:d=0.012"
+        if audio and i < parts - 1:
+            fade += f",afade=t=out:st={span.end - span.start - 0.012:.6f}:d=0.012"
+        filters.append(f"[{key}in{i}]{trim},{reset}{fade}[{key}part{i}]")
+    inputs = "".join(f"[{key}part{i}]" for i in range(parts))
+    rate = f"atempo={timeline.speed:g}" if audio else f"setpts=PTS/{timeline.speed:g}"
+    filters.append(f"{inputs}concat=n={parts}:v={int(not audio)}:a={int(audio)},{rate}[edited_{kind}]")
+    return filters
 
 
 def verify(path: Path, settings: Settings, duration: float, audio: bool) -> dict:
@@ -117,7 +146,7 @@ def verify(path: Path, settings: Settings, duration: float, audio: bool) -> dict
 def render(source: Path, info: Media, clip: Highlight, plan: LayoutPlan,
            directory: Path, name: str, settings: Settings, *,
            progress: Callable[[float], None] | None = None,
-           metadata_title: str | None = None) -> dict:
+           metadata_title: str | None = None, timeline: Timeline | None = None) -> dict:
     conf, brand = settings.render, settings.brand
     directory = directory.resolve()
     duration = clip.end - clip.start
@@ -128,12 +157,25 @@ def render(source: Path, info: Media, clip: Highlight, plan: LayoutPlan,
     args = ["ffmpeg", "-nostdin", "-v", "error", "-y", *src_input]
     graph = video_graph(info, plan, settings)
     main = "canvas"
+    if timeline:
+        duration = timeline.duration
+        if timeline.transforms_time:
+            graph.extend(time_filters(main, timeline, audio=False))
+            graph.append(f"[edited_video]fps={conf.fps},tpad=stop_mode=clone:stop_duration=0.15[retimed]")
+            main = "retimed"
+        if timeline.zoom and plan.mode != "presentation" and duration >= 2:
+            end = min(2.6, duration * 0.35)
+            graph.extend([f"[{main}]split[base][detail]",
+                          f"[detail]crop=trunc(iw*0.92/2)*2:trunc(ih*0.92/2)*2,"
+                          f"scale={conf.width}:{conf.height}[closeup]",
+                          f"[base][closeup]overlay=enable='lt(t,{end:.3f})'[focused]"])
+            main = "focused"
     if brand.logo:
         args.extend(["-i", str(brand.logo)])
         ratio = conf.width / 1080
         logo_width, x, y = (round(item * ratio) for item in (brand.logo_width, brand.logo_left, brand.logo_top))
         graph.extend([f"[1:v]scale={logo_width}:-1,format=rgba[logo]",
-                      f"[canvas][logo]overlay={x}:{y}[branded]"])
+                      f"[{main}][logo]overlay={x}:{y}[branded]"])
         main = "branded"
     font_arg = ""
     if brand.font_dir:
@@ -150,10 +192,16 @@ def render(source: Path, info: Media, clip: Highlight, plan: LayoutPlan,
     audio_args = []
     normalization = {"status": "no_audio"}
     if audio_index is not None:
+        audio_edits = (time_filters(f"0:{audio_index}", timeline, audio=True)
+                       if timeline and timeline.transforms_time else None)
         af, normalization = audio_filter(["ffmpeg", "-nostdin", "-nostats", "-v", "info", *src_input],
-                                         audio_index, duration, conf)
-        audio_args = ["-map", f"0:{audio_index}", "-af", af, "-c:a", "aac", "-ar", "48000", "-ac", "2",
-                      "-b:a", "160k"]
+                                         audio_index, duration, conf, audio_edits)
+        if audio_edits:
+            graph.extend([*audio_edits, f"[edited_audio]{af}[sound]"])
+            audio_args = ["-map", "[sound]"]
+        else:
+            audio_args = ["-map", f"0:{audio_index}", "-af", af]
+        audio_args.extend(["-c:a", "aac", "-ar", "48000", "-ac", "2", "-b:a", "160k"])
     args.extend(["-filter_complex_threads", str(min(4, threads)), "-filter_complex", ";".join(graph),
                  "-map", "[out]", *audio_args, "-t", f"{duration:.6f}", "-c:v", "libx264",
                  "-fps_mode", "cfr", "-r", str(conf.fps),
