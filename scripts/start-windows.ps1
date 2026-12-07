@@ -11,9 +11,19 @@ $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'windows-common.ps1')
 
 $project = Split-Path -LiteralPath $PSScriptRoot
+$logDirectory = Join-Path $project 'logs'
 Push-Location -LiteralPath $project
 $transcribing = $false
+$bootstrapLock = $null
 try {
+    $null = [IO.Directory]::CreateDirectory($logDirectory)
+    try {
+        $bootstrapLock = [IO.File]::Open((Join-Path $logDirectory 'windows-bootstrap.lock'),
+            [IO.FileMode]::OpenOrCreate, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None)
+    }
+    catch [IO.IOException] {
+        throw 'Another setup, diagnostic or repair is running, or the log directory is unavailable.'
+    }
     Update-StudioPath
     $marker = Join-Path $project '.desktop-ready'
     $runtimeKey = @('desktop-v1') + @(
@@ -26,8 +36,6 @@ try {
              (Test-Path -LiteralPath (Join-Path $project '.venv\Scripts\pythonw.exe') -PathType Leaf) -and
              (Get-StudioApplication 'ffmpeg.exe') -and (Get-StudioApplication 'ffprobe.exe')
     if ($Action -eq 'Diagnose' -or $Action -eq 'Repair' -or -not $ready) {
-        $logDirectory = Join-Path $project 'logs'
-        $null = [IO.Directory]::CreateDirectory($logDirectory)
         Start-Transcript -LiteralPath (Join-Path $logDirectory 'windows-bootstrap.log') -Append | Out-Null
         $transcribing = $true
     }
@@ -73,5 +81,6 @@ catch {
 }
 finally {
     if ($transcribing) { Stop-Transcript | Out-Null }
+    if ($bootstrapLock) { $bootstrapLock.Dispose() }
     Pop-Location
 }

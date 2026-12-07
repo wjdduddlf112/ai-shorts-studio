@@ -462,7 +462,7 @@ class SettingsDialog(QDialog):
         choose = button("선택")
 
         def pick():
-            selected = QColorDialog.getColor(QColor(editor.text()), self)
+            selected = QColorDialog.getColor(QColor(editor.text()), editor)
             if selected.isValid():
                 editor.setText(selected.name())
 

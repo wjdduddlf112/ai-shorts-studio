@@ -509,11 +509,14 @@ class StudioWindow(QMainWindow):
 
     def open_settings(self):
         dialog = SettingsDialog(self.settings, self)
-        if dialog.exec() and dialog.saved:
-            self.settings = dialog.saved
-            self.store.setValue("preferences", json.dumps(dialog.values(), ensure_ascii=False))
-            self.store.sync()
-            self.set_status("설정을 저장했습니다. 다음 분석과 렌더링에 적용됩니다.")
+        try:
+            if dialog.exec() and dialog.saved:
+                self.settings = dialog.saved
+                self.store.setValue("preferences", json.dumps(dialog.values(), ensure_ascii=False))
+                self.store.sync()
+                self.set_status("설정을 저장했습니다. 다음 분석과 렌더링에 적용됩니다.")
+        finally:
+            dialog.deleteLater()
 
     def closeEvent(self, event):
         if self.task:
@@ -576,6 +579,7 @@ def main(argv=None) -> int:
                 return
             timer.stop()
             saved = window.grab().save(str(args.smoke_screenshot))
+            window.close()
             app.exit(0 if saved else 2)
 
         timer.timeout.connect(capture_preview)

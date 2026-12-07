@@ -4,7 +4,11 @@
 
 ## Windows 데스크톱
 
-프로젝트 폴더에서 한 번 설치한 뒤 탐색기에서 **AI Shorts Studio.cmd**를 더블클릭하세요.
+1. [GitHub Releases](https://github.com/wjdduddlf112/ai-shorts-studio/releases/latest)에서 `AI-Shorts-Studio-0.4.0-win-x64.exe`를 내려받아 실행합니다. 설치 프로그램은 사용자 계정의 `%LOCALAPPDATA%\Programs\AI Shorts Studio`에 설치합니다. 배포 EXE는 코드 서명 없이 제공되며, 릴리스에 있는 SHA-256 파일로 다운로드 무결성을 확인할 수 있습니다.
+2. 완료 화면이나 시작 메뉴에서 **AI Shorts Studio**를 실행합니다. 첫 실행은 Windows App Installer의 `winget`으로 필요한 Python·FFmpeg·Ollama를 설치하고, 메모리와 CUDA 상태에 맞는 Whisper·Ollama 모델을 준비합니다. 처음에는 인터넷 연결과 모델을 내려받을 디스크 공간이 필요합니다. 호환 CUDA를 쓸 수 없으면 Whisper는 CPU로 동작합니다.
+3. 시작 메뉴의 **AI Shorts Studio Diagnose**로 도구·GPU 상태를 확인하고, **AI Shorts Studio Repair**로 설치를 복구할 수 있습니다. 복구 작업은 입력 영상, 생성된 쇼츠, 캐시와 모델을 보존합니다. 설치·복구 로그는 설치 폴더의 `logs/windows-bootstrap.log`에 기록됩니다.
+
+소스에서 설치할 때는 프로젝트 폴더에서 아래 명령을 실행한 뒤 **AI Shorts Studio.cmd**를 더블클릭하세요.
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File scripts/setup.ps1 -Desktop
@@ -50,7 +54,7 @@ MP4, MOV, MKV, M4V, WebM, AVI를 입력할 수 있습니다. 파일 형식별 �
 | 증상 | 확인 및 조치 |
 | --- | --- |
 | Python 3.11 x64를 찾을 수 없음 | `py -0p`로 설치된 버전과 경로를 확인합니다. Microsoft Store 별칭이 먼저 선택되면 Python 3.11 x64와 Python Launcher를 설치한 뒤 새 PowerShell을 엽니다. |
-| `.venv`가 깨졌거나 다른 Python으로 만들어짐 | 프로젝트를 옮겼거나 기본 Python이 바뀌었다면 기존 `.venv`의 이름을 바꾸고 `scripts/setup.ps1`을 다시 실행합니다. |
+| `.venv`가 깨졌거나 다른 Python으로 만들어짐 | **AI Shorts Studio Repair**를 실행합니다. 소스 설치에서는 `powershell -ExecutionPolicy Bypass -File scripts/start-windows.ps1 -Action Repair`로 같은 복구를 실행할 수 있습니다. |
 | 네이티브 라이브러리 또는 DLL 로드 오류 | Windows 10/11 x64와 Python 3.11 x64인지 확인하고 Microsoft Visual C++ Redistributable x64를 설치합니다. `winget install --id Microsoft.VCRedist.2015+.x64 --exact`를 사용할 수 있습니다. |
 | FFmpeg가 설치됐지만 찾지 못하거나 렌더링이 실패함 | `where.exe ffmpeg`, `where.exe ffprobe`와 `doctor`의 `ffmpeg_path`, `ffprobe_path`를 비교합니다. Gyan FFmpeg처럼 `ass`와 `libx264`가 포함된 빌드의 `bin`을 PATH 앞쪽에 두고 새 PowerShell을 엽니다. |
 | Ollama 또는 Qwen 다운로드 오류 | `doctor`의 `ollama_url`과 `ollama_running`을 확인합니다. 기본 주소에서 로컬 서버를 시작한 뒤 `ollama pull qwen2.5:1.5b`를 실행합니다. 설치만 마치려면 `-SkipModelDownloads` 또는 `-WithoutOllama`를 사용합니다. |
@@ -137,10 +141,10 @@ short_01.ass
 
 자동화 테스트는 FFmpeg로 생성한 영상과 한국어 가상 대본으로 레이아웃별 렌더링, 해상도·코덱, 자막 시간, 폴더 안정성, 중복 감지 및 오류 기록을 재현합니다. 이 테스트는 음성 인식 모델을 실행하지 않습니다.
 
-별도 종단 간 실행에서는 공개 한국어 녹음과 화면 공유 강의로 Faster-Whisper, 로컬 Qwen 및 1080×1920 렌더링을 실행했습니다. 실제 얼굴이 있는 공개 영상으로 Face Focus도 검증했습니다. 이 빌드의 검증 환경은 Debian CPU입니다. Windows에서는 PowerShell 설치와 CUDA의 실기 검증이 남아 있습니다. 사용자의 발표·화면 공유·PIP 원본에 대한 편집 품질 검증이 남아 있습니다.
+초기 종단 간 검증에서는 Debian CPU 환경의 공개 한국어 녹음과 화면 공유 강의로 Faster-Whisper, 로컬 Qwen 및 1080×1920 렌더링을 실행했습니다. 실제 얼굴이 있는 공개 영상으로 Face Focus도 검증했습니다.
 
 Phase 1.1은 Linux에서 기존 합성 영상 테스트를 재실행하고, CUDA 장치는 감지되지만 cuBLAS를 로드할 수 없는 경우와 추론 도중 CPU로 전환하는 경우를 모의 테스트했습니다. PowerShell 스크립트 구문, 공백·한글이 포함된 경로 전달, Windows x64용 Python 휠 해석을 확인했습니다. Windows의 실제 WinGet 설치, DLL 로드 및 NVIDIA GPU에서의 추론은 실기 확인이 필요합니다.
 
 Phase 2에서는 동일한 FLEURS 한국어 테스트 발화 6개에 Small과 Large-v3 Turbo를 CPU int8로 실행했습니다. 공백과 문장부호를 제외한 문자 오류율은 Small 3.54%, Turbo 2.65%였습니다. 약 92초에 대한 소규모 측정입니다. 별도의 공개 화면 공유 강의에서는 동일 구간의 자막과 MP4를 비교하고 로컬 Qwen 후보 선정과 음량 정규화를 검증했습니다. [FLEURS 한국어 테스트 데이터](https://huggingface.co/datasets/google/fleurs)
 
-장시간 원본에서의 인식 정확도, 촬영 환경에 따른 자동 얼굴 감지, 문맥을 이해하는 제목의 품질은 후속 검증 대상입니다. 이 버전에는 CLI와 폴더 감시를 포함합니다. 계정, 웹 UI, 클라우드 서버, 소셜 자동 게시 및 조회수 분석은 후속 범위입니다.
+Phase 4의 [Windows 데스크톱 워크플로](https://github.com/wjdduddlf112/ai-shorts-studio/actions/workflows/windows.yml)는 Windows Server 2022 x64에서 회귀 테스트 36개, NSIS EXE 빌드, 공백·한글 경로 설치, 가상환경 복구, 진단, 합성 쇼츠 렌더링, 설치된 GUI 미리보기와 결과를 보존하는 제거를 검사합니다. 호스팅 러너에는 Python과 FFmpeg가 준비되어 있으며 테스트 쇼츠는 합성 영상과 가상 대본으로 만듭니다. Windows 10/11 실기에서 WinGet으로 처음부터 도구를 설치하고 AI 모델을 내려받는 과정과 NVIDIA GPU 추론은 실기 검증이 필요합니다.
