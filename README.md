@@ -112,7 +112,7 @@ LLM을 사용하려면 별도 터미널에서 `ollama serve`를 시작하고, `o
 | `highlights.max_clips`, `highlights.min_score` | 영상당 최대 5개입니다. 30~60초를 선호하며 15~90초를 허용합니다. 점수가 낮거나 이미 선택된 구간과 상당 부분 겹치는 후보를 제외합니다. |
 | `layout.mode` | `auto`, `face_focus`, `presentation`, `original_fit` 중 선택합니다. 안정적인 얼굴이나 PIP를 찾기 어려우면 `original_fit`을 사용합니다. |
 | `layout.pip_region`, `layout.slides_region` | 가로·세로를 각각 0~1로 정규화한 `x`, `y`, `width`, `height`로 영역을 지정합니다. PIP만 지정하면 상단에 원본 화면이 들어갑니다. `slides_share`는 슬라이드에 배정할 높이 비율입니다. |
-| `render` | 1080×1920, 30fps, H.264, AAC, yuv420p MP4입니다. 제작 설정의 출력 화질에서 빠름(CRF 20/veryfast), 고화질(CRF 18/medium), 최고화질(CRF 16/slow)을 선택합니다. 신규 설치 기본은 고화질이며 기존 설정은 유지됩니다. 전경은 Lanczos 보간을 사용합니다. 결과 보고서의 `render_quality`에서 원본·출력 비트레이트, 파일 크기, 크롭/필터 및 렌더링 조건을 확인할 수 있습니다. `normalize_audio`는 기본 활성화되며 `integrated_lufs` −16, `true_peak_dbtp` −1.5를 목표로 FFmpeg 이중 패스 정규화를 적용합니다. |
+| `render` | 1080×1920, 30fps, H.264, AAC, yuv420p MP4입니다. 제작 설정의 출력 화질에서 빠름(CRF 20/veryfast), 고화질(CRF 18/medium), 최고화질(CRF 16/slow)을 선택합니다. 신규 설치 기본은 고화질이며 기존 설정은 유지됩니다. 전경은 Lanczos 보간을 사용합니다. 결과 보고서의 `render_quality`에서 원본·출력 비트레이트, 파일 크기, 크롭/필터 및 렌더링 조건을 확인할 수 있습니다. `burn_captions`(기본 켜짐)는 제작 설정에서 쇼츠 발화 자막을 영상에 삽입할지 선택합니다. 끄더라도 SRT와 상단 제목은 유지하며, 원본에 이미 합성된 자막은 제거하지 않습니다. 기존 영상에는 재렌더링이 필요합니다. `normalize_audio`는 기본 활성화되며 `integrated_lufs` −16, `true_peak_dbtp` −1.5를 목표로 FFmpeg 이중 패스 정규화를 적용합니다. |
 | `brand` | 기본은 흰 자막, 파란 키워드, 어두운 외곽선, 2줄 이내입니다. 폰트, 글자 크기, 색, 위치, 강조 단어, 상단 제목과 로고를 조정할 수 있습니다. `font_dir`을 사용하면 포함할 TTF·OTF·TTC를 지정할 수 있습니다. |
 | `watch` | 기본적으로 2초마다 입력 폴더를 확인합니다. 파일 크기와 수정 시간이 15초 동안 유지되면 시작하며, Windows에서는 쓰기 핸들이 열려 있는지도 확인합니다. |
 
