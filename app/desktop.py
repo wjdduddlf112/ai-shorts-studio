@@ -24,6 +24,7 @@ from app.desktop_widgets import LAYOUTS, STYLE, Editor, Preview, SettingsDialog,
 from app.desktop_youtube import PRIVACY, ChannelDialog, DownloadDialog, PublishDialog
 from app.editing import Clip, jobs_in, read_edit, render_edit, source_captions
 from app.external_srt import sidecar_for
+from app.srt_preferences import KEY as SRT_LINKS_KEY, dump_links, load_links, needs_relink, source_version
 from app.hardware import inspect, ollama_profile
 from app.local_llm import Ollama
 from app.title_candidates import title_candidates
@@ -107,7 +108,7 @@ class StudioWindow(QMainWindow):
         except (TypeError, ValueError):
             self.posting = {}
         self.queue: dict[Path, QListWidgetItem] = {}
-        self.srt_links: dict[Path, Path | str] = {}
+        self.srt_links, self.srt_source_versions = load_links(store.value(SRT_LINKS_KEY, "{}"))
         self.clip_records = {}
         self.clip_records_channel = None
         self.uploading_path = None
@@ -779,6 +780,8 @@ class StudioWindow(QMainWindow):
 
     def srt_description(self, source):
         override = self.srt_links.get(source)
+        if needs_relink(source, self.srt_source_versions):
+            return "SRT 연결 재확인 필요", "원본 영상이 변경되었습니다. SRT 연결·변경, 자동 매칭 또는 Whisper 사용을 다시 선택하세요."
         mode = self.settings.whisper.srt_mode
         try:
             path = sidecar_for(source, mode, override)
@@ -815,14 +818,25 @@ class StudioWindow(QMainWindow):
             except (OSError, ValueError) as exc:
                 self.set_status(str(exc), True)
                 return False
-        previous = self.srt_links.get(source)
+        links = dict(self.srt_links)
+        versions = dict(self.srt_source_versions)
         if override is None:
-            self.srt_links.pop(source, None)
+            links.pop(source, None)
+            versions.pop(source, None)
         else:
-            self.srt_links[source] = override
-        old_status = self.queue[source].data(Qt.ItemDataRole.UserRole)
-        status = "대기" if previous != override else (old_status or "대기")
-        self.mark_item(source, status)
+            try:
+                versions[source] = source_version(source)
+            except OSError:
+                self.set_status("원본 영상 정보를 읽을 수 없습니다.", True)
+                return False
+            links[source] = override
+        self.store.setValue(SRT_LINKS_KEY, dump_links(links, versions))
+        self.store.sync()
+        if self.store.status() != QSettings.Status.NoError:
+            self.set_status("SRT 연결 설정을 저장하지 못했습니다. 저장 권한을 확인하세요.", True)
+            return False
+        self.srt_links, self.srt_source_versions = links, versions
+        self.mark_item(source, "대기")
         self.update_buttons()
         return True
 
@@ -949,8 +963,15 @@ class StudioWindow(QMainWindow):
             return
         settings = self.settings.model_copy(deep=True)
         posting = self.posting.copy()
+        stale = [path for path in paths if needs_relink(path, self.srt_source_versions)]
+        for path in stale:
+            self.mark_item(path, "오류")
+        paths = [path for path in paths if path not in stale]
+        if not paths:
+            self.set_status("원본 영상이 변경된 SRT 연결을 다시 확인하세요.", True)
+            return
         links = {path: self.srt_links.get(path) for path in paths}
-        self.set_status("분석 준비 중")
+        self.set_status("분석 준비 중" + (f" · SRT 재확인 필요 {len(stale)}개 제외" if stale else ""))
         self.progress.setValue(0)
 
         def work(task):
