@@ -17,16 +17,6 @@ CRITERIA = (
     "hook", "standalone", "completeness", "information", "interest", "context", "conciseness",
 )
 WEIGHTS = (13, 19, 18, 18, 9, 18, 5)
-CONTENT_FOCUS = {
-    "auto": "Infer the actual topic from the source and favor specific insights over generic exposition.",
-    "beliefs": "Prioritize a stated common belief, the speaker’s reasoned counterargument, and a fair conclusion.",
-    "history": "Prioritize a surprising historical fact, causal chain, or meaningful contrast with sufficient dates and context.",
-    "science": "Prioritize a mechanism, evidence, explanation, experiment, or comparison that reveals how something works.",
-    "football": "Prioritize tactical reasoning, player or team comparison, and explained statistical evidence over generic opinions.",
-    "baseball": "Prioritize strategic decisions, unusual rules, statistics with context, and comparisons that explain baseball.",
-    "film": "Prioritize grounded interpretation, direction, narrative, or cinematic technique supported by the spoken analysis.",
-}
-
 TERMINAL = re.compile(r"""[.!?。？！]['"”’」』)]*$""")
 KOREAN_ENDING = re.compile(r"(니다|세요|해요|했다|한다|된다|이다|예요|이에요|네요|군요|죠)$")
 CONTINUATION = re.compile(r"(는데요|은데요|인데요|고요|또는|혹은|다면|시면|으면|라면|려면|하셔서|해서|때문에)$")
@@ -292,22 +282,24 @@ def model_review(ollama: Ollama, model: str, units: list[Unit], start: int, end:
     if semantic:
         for opt in options:
             allowed.setdefault(opt.first, []).append(opt.last)
-    prompt = f"""Select 0 to {limits.max_clips} Korean educational shorts from the indexed transcript.
+    prompt = f"""Select 0 to {limits.max_clips} compelling standalone short-video excerpts from the indexed transcript.
 {"Discover the strongest excerpts yourself. Any first-last pair in allowed_ends is valid; rule_hints are optional suggestions, not the only choices." if semantic else "Choose only candidate IDs listed in rule_hints."}
-Use each excerpt's actual words. Prioritize a surprising but supported fact, original insight,
-well-reasoned counterargument, meaningful comparison, concrete example, or useful explanation.
-For sports, favor tactical or statistical reasoning rather than a generic player mention.
-For history, favor cause and consequence; for science, mechanisms; for film, interpretation
-supported by the speaker's explanation; for common beliefs, the claim and the counterargument.
-Content focus: {CONTENT_FOCUS[limits.content_focus]}
-A keyword, question or catchy phrase alone is NOT enough. Prefer a compact setup, explanation,
-and satisfying payoff over an excerpt that merely has an interesting opening.
+First infer the video's topic, format, intended audience and purpose from the transcript and
+video outline, without assuming a fixed genre. Adapt what counts as a valuable moment to that content.
+For example, a useful explanation, revealing insight, surprising fact, moving personal story,
+memorable exchange, genuine humor, dramatic turn, or concrete demonstration can each be valuable.
+These are examples, not required categories. Choose the actual substance, not generic viral keywords.
+A clip should make sense to a new viewer and deliver an appropriate payoff for its format:
+an answer, insight, reaction, joke, emotional resolution, or completed demonstration.
+Use the original words and preserve their meaning. Do not force an educational lesson on
+entertainment, or manufacture controversy, emotion or claims not present in the transcript.
 Prefer {limits.preferred_min:g} to {limits.preferred_max:g} seconds, but keep needed context.
 Use neighboring lines and video outline only to understand meaning, never as missing evidence.
 Reject introductions, greetings, unsupported sensationalism, unresolved references and repetition.
 Keep the speaker's qualifications and intended meaning. Return no picks if nothing qualifies.
 Score each pick from 0 to 10 in this order: hook in first 3 seconds, standalone, completeness,
-information/insight, genuine audience interest, context preserved, concise.
+substantive value appropriate to the video's format (information, story, humor or other payoff),
+genuine audience interest, context preserved, concise.
 Select title_unit and 1 to 3 summary_units inside the selected excerpt.
 An id is first-last, using integer transcript indexes. Never invent timestamps or transcript text.
 Output example: {{"picks":[{{"id":"0-2","scores":[7,8,8,7,7,9,8],"title_unit":0,"summary_units":[0,2]}}]}}
@@ -426,7 +418,7 @@ def discover(transcript: Transcript, settings: Settings, hardware: Hardware) -> 
         rule_windows += 1
         collected.extend(result_for(units, option, None) for option in shortlist(options))
     return rank(collected, conf, units), {"model": model if used_ai else None, "fallback_reasons": problems,
-                                    "content_focus": conf.content_focus, "timing_source": transcript.timing_source,
+                                    "timing_source": transcript.timing_source,
                                     "mode": conf.mode, "local_review_ran": used_ai,
                                     "reviewed_windows": reviewed_windows, "rule_windows": rule_windows,
                                     "semantic_windows": semantic_windows, "shortlist_retries": shortlist_retries}
