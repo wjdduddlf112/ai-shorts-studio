@@ -14,6 +14,7 @@ CASES = [
     "test_srt_links_restored_after_restart",
     "test_preview_displays_video_frames",
     "test_switching_drafts_and_rendering_one_edited_clip",
+    "test_individual_caption_visibility_preserves_srt_and_other_clips",
     "test_preferences_preserve_existing_config_and_validate_colors",
     "test_watch_reuses_stability_checks_and_stops",
     "test_edited_caption_keeps_words_when_reflowing",
