@@ -246,7 +246,7 @@ def test_preferences_preserve_existing_config_and_validate_colors(window, settin
         self.accent_color.setText("#88EECC")
         self.quality.setCurrentIndex(self.quality.findData("maximum"))
         self.burn_captions.setChecked(False)
-        self.resolution.setCurrentIndex(self.resolution.findData((1440, 2560)))
+        self.resolution.setCurrentIndex(self.resolution.findData("1440x2560"))
         self.accept()
         return self.result()
 
@@ -261,7 +261,7 @@ def test_preferences_preserve_existing_config_and_validate_colors(window, settin
     custom = SettingsDialog(settings)
     try:
         assert custom.quality.currentData() == "custom"
-        assert tuple(custom.resolution.currentData()) == (settings.render.width, settings.render.height)
+        assert custom.resolution.currentData() == f"{settings.render.width}x{settings.render.height}"
         assert (custom.values()["render"]["width"], custom.values()["render"]["height"]) == (settings.render.width, settings.render.height)
         assert custom.values()["render"]["preset"] == settings.render.preset
         assert custom.values()["render"]["crf"] == settings.render.crf
