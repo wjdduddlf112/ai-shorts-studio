@@ -29,6 +29,7 @@ CASES = [
     "test_close_during_work_confirm_exit_or_cancel",
     "test_title_preview_reacts_without_rerendering",
     "test_title_candidate_selection_uses_saved_data",
+    "test_candidate_review_dialog_selection_and_worker_handoff",
 ]
 
 
