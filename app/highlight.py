@@ -269,7 +269,9 @@ Output example: {{"picks":[{{"id":"0-2","scores":[7,8,8,7,7,9,8],"title_unit":0,
     if semantic:
         payload["allowed_ends"] = allowed
     prompt += json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
-    response = Review.model_validate(ollama.select(model, prompt, Review.model_json_schema()))
+    response = Review.model_validate(ollama.select(model, prompt, Review.model_json_schema(),
+                                                  context_tokens=8192 if semantic else 4096,
+                                                  token_budget=800 if semantic else 560))
     results = []
     for pick in response.picks:
         opt = offered.get(pick.id)
