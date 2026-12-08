@@ -677,3 +677,42 @@ def test_manual_srt_batch_links_and_status(window, tmp_path, monkeypatch):
     window.enqueue([same, same2])
     assert b not in window.srt_links
     assert "자동 연결하지 못한 SRT" in window.status.text()
+
+
+def test_clip_upload_state_and_studio_shortcut(window, settings, tmp_path, film, korean_transcript, monkeypatch):
+    channel = {"id": "UC-test", "title": "테스트 채널"}
+    account = {"channel": channel}
+    _, job = put_job(settings, tmp_path, film, korean_transcript)
+    first, second = sorted(job.glob("short_*.mp4"))
+    # The source fixture has identical copies; use different bytes to test exact-version matching.
+    second.write_bytes(second.read_bytes() + b"distinct")
+    records = {f"UC-test:{digest_file(first)}": {"status": "published", "video_id": "abC_123-aBC",
+                "actual_privacy": "private", "session": "not-exposed"},
+               f"UC-test:{digest_file(second)}": {"status": "retry"}}
+    monkeypatch.setattr(window.publisher.vault, "read", lambda name: account if name == "account" else records)
+    window.refresh_results()
+    assert "게시 이력 미확인" in window.clips.item(0).text()
+    window.upload_status_button.click()
+    until(lambda: window.task is None)
+    assert "비공개 업로드 완료" in window.clips.item(0).text()
+    assert "업로드 실패" in window.clips.item(1).text()
+    assert "session" not in window.clip_records[str(first)]
+    window.clips.setCurrentRow(0)
+    urls = []
+    monkeypatch.setattr(desktop.QDesktopServices, "openUrl", lambda url: urls.append(url.toString()) or True)
+    window.studio_button.click()
+    assert urls[-1] == "https://studio.youtube.com/video/abC_123-aBC/edit"
+    window.editor.title.setText(window.editor.title.text() + " 수정")
+    assert "렌더링 필요" in window.clips.item(0).text()
+    account["channel"] = {"id": "UC-other", "title": "다른 채널"}
+    window.update_buttons()
+    assert "업로드 실패" not in window.clips.item(1).text()
+    window.studio_button.click()
+    assert urls[-1] == "https://studio.youtube.com/"
+    account["channel"] = channel
+    first.write_bytes(first.read_bytes() + b"changed")
+    window.update_buttons()
+    assert not window.record_for_clip(window.active, window.active_directory)
+    assert window.record_label({"status": "published", "scheduled": "future"}) == "업로드 완료 · 예약 확인 필요"
+    assert window.record_label({"status": "published", "actual_schedule": "future"}) == "예약 게시 기록"
+    assert window.record_label({"status": "published"}) == "업로드 완료 · 공개 범위 확인 필요"
