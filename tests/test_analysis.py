@@ -37,7 +37,7 @@ def test_llm_cannot_choose_unknown_ranges(settings, korean_transcript, monkeypat
     units = speech_units(korean_transcript)
     options = options_for(units, 0, len(units), settings.highlights)
     model = Ollama("http://127.0.0.1:11434")
-    monkeypatch.setattr(model, "select", lambda *_: {"picks": [
+    monkeypatch.setattr(model, "select", lambda *_, **_kwargs: {"picks": [
         {"id": "123-128", "scores": [9] * 7, "title_unit": 123, "summary_units": [123]},
     ]})
     with pytest.raises(OllamaError):
@@ -67,11 +67,13 @@ def test_ollama_ignores_remote_model_aliases(monkeypatch):
 def test_llm_selection_and_fallback(settings, hardware, korean_transcript, monkeypatch):
     import json
 
-    def select(_, model, prompt, schema):
+    def select(_, model, prompt, schema, *, context_tokens, token_budget):
         assert model == "qwen2.5:1.5b"
+        assert context_tokens == 8192 and token_budget == 800
         data = json.loads(prompt.splitlines()[-1])
-        option = data["candidates"][0]
+        option = data["rule_hints"][0]
         first, last = option["units"]
+        assert last in data["allowed_ends"][str(first)]
         return {"picks": [{"id": option["id"], "scores": [8] * 7, "title_unit": first,
                            "summary_units": [first, last]}]}
 
@@ -82,16 +84,18 @@ def test_llm_selection_and_fallback(settings, hardware, korean_transcript, monke
     assert result["local_review_ran"] and result["model"] == "qwen2.5:1.5b"
     assert len(clips) == 1 and clips[0].method == "ollama"
     assert clips[0].score == 80
-    monkeypatch.setattr(Ollama, "select", lambda *_: {"picks": []})
+    monkeypatch.setattr(Ollama, "select", lambda *_, **_kwargs: {"picks": []})
     assert discover(korean_transcript, settings, hw)[0] == []
 
-    def fail(*_):
+    def fail(*_, **_kwargs):
         raise OllamaError("local server interrupted")
 
     monkeypatch.setattr(Ollama, "select", fail)
     clips, result = discover(korean_transcript, settings, hw)
     assert clips[0].method == "rules"
-    assert result["fallback_reasons"] == ["local server interrupted"]
+    assert result["fallback_reasons"] == [f"0-{len(speech_units(korean_transcript)) - 1}: local server interrupted"]
+    assert result["semantic_windows"] == 0 and result["shortlist_retries"] == 0
+    assert result["rule_windows"] == 1
 
 
 def test_korean_cues_rebase_and_wrap(tmp_path, settings, hardware, korean_transcript):
