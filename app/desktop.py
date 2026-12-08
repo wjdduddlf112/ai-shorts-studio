@@ -324,6 +324,7 @@ class StudioWindow(QMainWindow):
         self.posting = values
         self.store.setValue("youtube-posting", json.dumps(values))
         self.store.sync()
+        self.update_publish_button()
 
     def youtube_channel(self):
         try:
@@ -562,6 +563,10 @@ class StudioWindow(QMainWindow):
                 finally:
                     dialog.deleteLater()
             if post is None:
+                return
+            issues, current_channel = self.publish_issues()
+            if self.active != clip or self.active_directory != directory or issues or current_channel != channel:
+                self.set_status("게시 준비 상태가 변경되었습니다. 업로드를 다시 선택하세요.", True)
                 return
             self.progress.setValue(0)
             self.launch(lambda task: self.publisher.publish(path, post, channel["id"], task.progress.emit),
