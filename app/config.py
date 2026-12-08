@@ -120,6 +120,7 @@ class Render(ConfigModel):
     preset: Literal["ultrafast", "superfast", "veryfast", "faster", "fast", "medium", "slow"] = "medium"
     threads: int = Field(0, ge=0, le=64)
     normalize_audio: bool = True
+    burn_captions: bool = True
     integrated_lufs: float = Field(-16, ge=-30, le=-10)
     true_peak_dbtp: float = Field(-1.5, ge=-6, le=-1)
 
