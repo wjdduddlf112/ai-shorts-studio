@@ -55,3 +55,53 @@ def test_one_failed_window_does_not_disable_later_ai(settings, hardware, korean_
     assert report["semantic_windows"] == 3 and report["shortlist_retries"] == 1
     assert report["rule_windows"] == 1
     assert any(clip.method == "ollama" for clip in clips)
+
+
+def test_srt_boundary_grouping_without_invented_word_times(settings, korean_transcript):
+    from app.validation import Segment
+    from app.highlight import speech_units, options_for, boundary
+    rows = [
+        (0, 7, "야구에서 주자가 있는 상황은"),
+        (7.2, 13, "수비 전략에 영향을 미치는데"),
+        (13.2, 23, "점수 차이에 따라 전략을 다르게 가져가야 해"),
+        (23.4, 37, "그래야 승리 확률을 높일 수 있어"),
+        (37.3, 44, "다른 상황에 대해"),
+    ]
+    segments = [Segment(start=a, end=b, text=t, avg_logprob=0, no_speech_prob=0, words=[])
+                for a, b, t in rows]
+    transcript = korean_transcript.model_copy(update={"segments": segments, "source_duration": 44,
+                                                       "timing_source": "srt_segments"})
+    before = transcript.model_dump()
+    units = speech_units(transcript)
+    assert [(u.start, u.end) for u in units] == [(0, 23), (23.4, 37), (37.3, 44)]
+    assert [boundary(units, i) for i in range(3)] == [True, True, False]
+    opts = options_for(units, 0, len(units), settings.highlights)
+    assert opts and all(opt.end in (23, 37) for opt in opts)
+    assert all(opt.start in (0, 23.4) for opt in opts)
+    assert transcript.model_dump() == before
+
+
+def test_content_focus_is_passed_to_ai(settings, korean_transcript):
+    from app.highlight import CONTENT_FOCUS, speech_units, options_for, model_review
+    from app.config import Highlights
+    units = speech_units(korean_transcript)
+    opts = options_for(units, 0, len(units), settings.highlights)
+    class Model:
+        def select(self, model, prompt, schema, **kwargs):
+            assert f"Content focus: {CONTENT_FOCUS['baseball']}" in prompt
+            return {"picks": []}
+    conf = Highlights(content_focus="baseball")
+    assert model_review(Model(), "local", units, 0, len(units), opts, conf) == []
+    assert Highlights().content_focus == "auto"
+    with pytest.raises(ValueError):
+        Highlights(content_focus="invalid")
+
+
+def test_srt_conservative_connectives_and_questions():
+    from app.highlight import srt_sentence_end
+    assert srt_sentence_end("이 전략이 효과가 있어")
+    assert srt_sentence_end("왜 이런 결과가 나왔습니까?")
+    assert srt_sentence_end("점수가 중요한 이유거든요.")
+    assert not srt_sentence_end("그 방법에 대해")
+    assert not srt_sentence_end("수비가 바뀌는데.")
+    assert not srt_sentence_end("주자가 달리면…")
