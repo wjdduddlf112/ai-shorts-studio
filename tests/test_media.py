@@ -64,6 +64,26 @@ def test_renderer_ffprobe(tmp_path, settings, hardware, korean_transcript, synth
     assert any("flags=lanczos" in item for item in quality["video_filters"])
 
 
+def test_caption_overlay_toggle_preserves_srt_and_title(tmp_path, settings, hardware, korean_transcript, synthetic):
+    family = require_font(settings)
+    clip = discover(korean_transcript, settings, hardware)[0][0]
+    settings.brand.show_title = True
+    settings.brand.title_mode = "full"
+    normal = tmp_path / "normal"
+    hidden = tmp_path / "hidden"
+    assert settings.render.burn_captions is True
+    count = write_subtitles(korean_transcript, clip, normal, settings.brand, settings.render, family)
+    assert count > 0
+    assert any(",Caption," in line for line in normal.with_suffix(".ass").read_text(encoding="utf-8-sig").splitlines() if line.startswith("Dialogue:"))
+    settings.render.burn_captions = False
+    assert write_subtitles(korean_transcript, clip, hidden, settings.brand, settings.render, family) == count
+    assert hidden.with_suffix(".srt").read_bytes() == normal.with_suffix(".srt").read_bytes()
+    events = [line for line in hidden.with_suffix(".ass").read_text(encoding="utf-8-sig").splitlines() if line.startswith("Dialogue:")]
+    assert events and all(",Title," in line for line in events)
+    result = render(synthetic, probe(synthetic), clip, LayoutPlan("original_fit", "test"), tmp_path, "hidden", settings)
+    assert result["codec"] == "h264" and result["render_quality"]["burn_captions"] is False
+
+
 def test_watch_waits_for_copy_and_skips_same_content(tmp_path, settings, hardware, korean_transcript,
                                                   synthetic, monkeypatch):
     require_font(settings)
