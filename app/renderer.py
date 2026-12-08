@@ -3,8 +3,11 @@ import math
 import re
 import shutil
 from collections.abc import Callable
+from contextlib import nullcontext
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
+from app.branding import BrandPlan, assemble
 from app.config import Region, Render, Settings
 from app.hardware import available_threads
 from app.layout import LayoutPlan
@@ -146,7 +149,8 @@ def verify(path: Path, settings: Settings, duration: float, audio: bool) -> dict
 def render(source: Path, info: Media, clip: Highlight, plan: LayoutPlan,
            directory: Path, name: str, settings: Settings, *,
            progress: Callable[[float], None] | None = None,
-           metadata_title: str | None = None, timeline: Timeline | None = None) -> dict:
+           metadata_title: str | None = None, timeline: Timeline | None = None,
+           branding: BrandPlan | None = None) -> dict:
     conf, brand = settings.render, settings.brand
     directory = directory.resolve()
     duration = clip.end - clip.start
@@ -170,6 +174,7 @@ def render(source: Path, info: Media, clip: Highlight, plan: LayoutPlan,
                           f"scale={conf.width}:{conf.height}[closeup]",
                           f"[base][closeup]overlay=enable='lt(t,{end:.3f})'[focused]"])
             main = "focused"
+    next_input = 1
     if brand.logo:
         args.extend(["-i", str(brand.logo)])
         ratio = conf.width / 1080
@@ -177,6 +182,7 @@ def render(source: Path, info: Media, clip: Highlight, plan: LayoutPlan,
         graph.extend([f"[1:v]scale={logo_width}:-1,format=rgba[logo]",
                       f"[{main}][logo]overlay={x}:{y}[branded]"])
         main = "branded"
+        next_input += 1
     font_arg = ""
     if brand.font_dir:
         fonts = directory / "fonts"
@@ -187,37 +193,52 @@ def render(source: Path, info: Media, clip: Highlight, plan: LayoutPlan,
                 if not target.exists():
                     shutil.copyfile(file, target)
         font_arg = ":fontsdir=fonts"
-    graph.append(f"[{main}]ass={name}.ass{font_arg},setsar=1,format=yuv420p[out]")
     audio_index = info.audio_index
     audio_args = []
+    voice = None
     normalization = {"status": "no_audio"}
     if audio_index is not None:
         audio_edits = (time_filters(f"0:{audio_index}", timeline, audio=True)
                        if timeline and timeline.transforms_time else None)
         af, normalization = audio_filter(["ffmpeg", "-nostdin", "-nostats", "-v", "info", *src_input],
                                          audio_index, duration, conf, audio_edits)
-        if audio_edits:
-            graph.extend([*audio_edits, f"[edited_audio]{af}[sound]"])
-            audio_args = ["-map", "[sound]"]
+        if audio_edits or branding:
+            if audio_edits:
+                graph.extend(audio_edits)
+            audio_stream = "edited_audio" if audio_edits else f"0:{audio_index}"
+            voice = "source_voice"
+            graph.append(f"[{audio_stream}]{af}[{voice}]")
         else:
             audio_args = ["-map", f"0:{audio_index}", "-af", af]
-        audio_args.extend(["-c:a", "aac", "-ar", "48000", "-ac", "2", "-b:a", "160k"])
-    args.extend(["-filter_complex_threads", str(min(4, threads)), "-filter_complex", ";".join(graph),
-                 "-map", "[out]", *audio_args, "-t", f"{duration:.6f}", "-c:v", "libx264",
-                 "-fps_mode", "cfr", "-r", str(conf.fps),
-                 "-threads:v", str(threads), "-preset", conf.preset, "-crf", str(conf.crf),
-                 "-map_metadata", "-1", "-map_chapters", "-1", "-movflags", "+faststart"])
-    if metadata_title is not None:
-        args.extend(["-metadata", f"title={metadata_title}"])
-    args.append(name + ".mp4")
-    if progress:
-        progress(0.10)
-        encode_with_progress(args, directory, duration, lambda amount: progress(0.10 + 0.89 * amount))
-    else:
-        command(args, cwd=directory)
-    result = verify(directory / (name + ".mp4"), settings, duration, audio_index is not None) | {
+    scratch = TemporaryDirectory(dir=directory, prefix=".brand-") if branding and branding.effects else nullcontext(directory)
+    with scratch as sound_dir:
+        if branding:
+            main, voice = assemble(args, graph, next_input, main, voice, branding, brand, conf,
+                                   Path(sound_dir), fit(conf.width, conf.height, brand.canvas_color[1:]))
+            duration = branding.duration
+        if voice:
+            audio_args = ["-map", f"[{voice}]"]
+        if audio_args:
+            audio_args.extend(["-c:a", "aac", "-ar", "48000", "-ac", "2", "-b:a", "160k"])
+        graph.append(f"[{main}]ass={name}.ass{font_arg},setsar=1,format=yuv420p[out]")
+        args.extend(["-filter_complex_threads", str(min(4, threads)), "-filter_complex", ";".join(graph),
+                     "-map", "[out]", *audio_args, "-t", f"{duration:.6f}", "-c:v", "libx264",
+                     "-fps_mode", "cfr", "-r", str(conf.fps),
+                     "-threads:v", str(threads), "-preset", conf.preset, "-crf", str(conf.crf),
+                     "-map_metadata", "-1", "-map_chapters", "-1", "-movflags", "+faststart"])
+        if metadata_title is not None:
+            args.extend(["-metadata", f"title={metadata_title}"])
+        args.append(name + ".mp4")
+        if progress:
+            progress(0.10)
+            encode_with_progress(args, directory, duration, lambda amount: progress(0.10 + 0.89 * amount))
+        else:
+            command(args, cwd=directory)
+    result = verify(directory / (name + ".mp4"), settings, duration, bool(audio_args)) | {
         "audio_normalization": normalization,
     }
+    if branding:
+        result["branding"] = branding.data(brand)
     if progress:
         progress(1)
     return result

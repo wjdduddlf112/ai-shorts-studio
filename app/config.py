@@ -1,3 +1,4 @@
+import hashlib
 import re
 from pathlib import Path
 from typing import Literal
@@ -8,6 +9,9 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 
 ROOT = Path(__file__).resolve().parent.parent
 LAYOUTS = ("auto", "face_focus", "presentation", "original_fit")
+Sound = Literal["start", "end", "key", "stat", "twist", "transition"]
+SOUNDS = ("start", "end", "key", "stat", "twist", "transition")
+LEGACY_BRAND = "9da8e283f9a2bf29c90bc072517b25cb611bfacdcf15ed2ef02680eed86a7d07"
 
 
 class ConfigModel(BaseModel):
@@ -133,6 +137,16 @@ class AutoEdit(ConfigModel):
     emphasis: bool = True
 
 
+class BrandAudio(ConfigModel):
+    signature: bool = True
+    automatic: bool = True
+    music: Path | None = None
+    effects: dict[Sound, Path] = Field(default_factory=dict)
+    music_db: float = Field(-20, ge=-60, le=6)
+    effects_db: float = Field(-14, ge=-60, le=6)
+    ducking: int = Field(65, ge=0, le=100)
+
+
 class Brand(ConfigModel):
     font_name: str = "auto"
     font_dir: Path | None = None
@@ -150,27 +164,38 @@ class Brand(ConfigModel):
     max_line_cells: int = Field(24, ge=10, le=48)
     review_with_ollama: bool = False
     keywords: list[str] = Field(default_factory=list)
-    show_title: bool = False
+    show_title: bool = True
     title_size: int = Field(46, ge=20, le=90)
     title_margin_top: int = Field(195, ge=100, le=450)
+    title_duration: float = Field(3, ge=1, le=15)
+    title_font_name: str | None = None
+    title_color: str | None = None
+    title_outline_color: str | None = None
+    title_bold: bool = True
     logo: Path | None = None
     logo_width: int = Field(150, ge=20, le=330)
     logo_left: int = Field(92, ge=32, le=400)
     logo_top: int = Field(90, ge=50, le=480)
+    intro: Path | None = None
+    outro: Path | None = None
+    audio: BrandAudio = Field(default_factory=BrandAudio)
 
-    @field_validator("text_color", "accent_color", "outline_color", "canvas_color")
+    @field_validator("text_color", "accent_color", "outline_color", "canvas_color", "title_color", "title_outline_color")
     @classmethod
-    def hex_color(cls, value: str) -> str:
-        if re.fullmatch(r"#[0-9a-fA-F]{6}", value) is None:
+    def hex_color(cls, value: str | None) -> str | None:
+        if value is not None and re.fullmatch(r"#[0-9a-fA-F]{6}", value) is None:
             raise ValueError("Use a #RRGGBB color")
         return value
 
-    @field_validator("font_name")
+    @field_validator("font_name", "title_font_name")
     @classmethod
-    def ass_family(cls, value: str) -> str:
-        if not value.strip() or any(char in value for char in ",\r\n"):
+    def ass_family(cls, value: str | None) -> str | None:
+        if value is not None and (not value.strip() or any(char in value for char in ",\r\n")):
             raise ValueError("Invalid ASS font family")
         return value
+
+    def assets(self) -> list[Path]:
+        return [path for path in (self.logo, self.intro, self.outro, self.audio.music, *self.audio.effects.values()) if path]
 
 
 class Settings(ConfigModel):
@@ -195,6 +220,11 @@ def read_yaml(path: Path) -> dict:
 def load_settings(config_path: Path, brand_path: Path, root: Path = ROOT) -> Settings:
     data = read_yaml(config_path)
     data["brand"] = read_yaml(brand_path)
+    # Upgrade the old shipped default while preserving edited brand files and explicit choices.
+    if data["brand"].get("show_title") is False:
+        supplied = brand_path.read_text(encoding="utf-8-sig").encode()
+        if hashlib.sha256(supplied).hexdigest() == LEGACY_BRAND:
+            data["brand"]["show_title"] = True
     settings = Settings.model_validate(data)
     for field in Paths.model_fields:
         setattr(settings.paths, field, (root / getattr(settings.paths, field)).resolve())
@@ -202,10 +232,13 @@ def load_settings(config_path: Path, brand_path: Path, root: Path = ROOT) -> Set
     if any(parent == settings.paths.input or parent.is_relative_to(settings.paths.input)
            for parent in write_paths):
         raise ValueError("Output, cache and logs must be outside the watch folder")
-    for field in ("font_dir", "logo"):
+    for field in ("font_dir", "logo", "intro", "outro"):
         path = getattr(settings.brand, field)
         if path:
             setattr(settings.brand, field, (root / path).resolve())
+    if settings.brand.audio.music:
+        settings.brand.audio.music = (root / settings.brand.audio.music).resolve()
+    settings.brand.audio.effects = {kind: (root / path).resolve() for kind, path in settings.brand.audio.effects.items()}
     model_path = Path(settings.whisper.model)
     if model_path.is_absolute() or model_path.parts[:1] == ("models",) or settings.whisper.model.startswith("."):
         settings.whisper.model = str((root / model_path).resolve())

@@ -1,4 +1,5 @@
 import logging
+import math
 import os
 import re
 import shutil
@@ -202,15 +203,16 @@ def write_subtitles(transcript: Transcript, clip: Highlight, stem: Path, brand: 
 
 def write_cues(cues: list[Cue], clip: Highlight, stem: Path, brand: Brand,
                render: Render, family: str, glossary: list[str] | None = None, *,
-               emphasis: bool = True, duration: float | None = None) -> int:
+               emphasis: bool = True, duration: float | None = None, offset: float = 0) -> int:
     ratio = render.width / 1080
+    body_duration = duration if duration is not None else clip.end - clip.start
+    # ASS has centisecond precision. Keep its final frame inside the body at a bookend cut.
+    ass_limit = math.floor((offset + body_duration) * 100 + 1e-7) / 100
     with stem.with_suffix(".srt").open("w", encoding="utf-8-sig", newline="\n") as file:
         for index, cue in enumerate(cues, 1):
-            file.write(f"{index}\n{clock(cue.start, False)} --> {clock(cue.end, False)}\n"
+            file.write(f"{index}\n{clock(offset + cue.start, False)} --> {clock(offset + cue.end, False)}\n"
                        + "\n".join(cue.lines) + "\n\n")
-    common = f"{color(brand.text_color)},{color(brand.accent_color)},{color(brand.outline_color)}"
     effect = f"1,{brand.outline_width * ratio:.1f},{brand.shadow * ratio:.1f}"
-    flags = -1 if brand.bold else 0
     left, right = round(brand.margin_left * ratio), round(brand.margin_right * ratio)
     style = ("[V4+ Styles]\nFormat: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, "
              "BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, "
@@ -218,17 +220,21 @@ def write_cues(cues: list[Cue], clip: Highlight, stem: Path, brand: Brand,
     with stem.with_suffix(".ass").open("w", encoding="utf-8-sig", newline="\n") as file:
         file.write(f"[Script Info]\nScriptType: v4.00+\nPlayResX: {render.width}\nPlayResY: {render.height}"
                    "\nWrapStyle: 2\nScaledBorderAndShadow: yes\n\n" + style)
-        for name, size, alignment, vertical in (("Caption", brand.font_size, 2, brand.margin_bottom),
-                                                 ("Title", brand.title_size, 8, brand.title_margin_top)):
-            file.write(f"Style: {name},{family},{round(size * ratio)},{common},&H80000000,{flags},0,0,0,"
+        styles = (("Caption", family, brand.font_size, brand.text_color, brand.outline_color, brand.bold, 2, brand.margin_bottom),
+                  ("Title", brand.title_font_name or family, brand.title_size, brand.title_color or brand.text_color,
+                   brand.title_outline_color or brand.outline_color, brand.title_bold, 8, brand.title_margin_top))
+        for name, font, size, primary, outline, bold, alignment, vertical in styles:
+            common = f"{color(primary)},{color(brand.accent_color)},{color(outline)}"
+            flags = -1 if bold else 0
+            file.write(f"Style: {name},{font},{round(size * ratio)},{common},&H80000000,{flags},0,0,0,"
                        f"100,100,0,0,{effect},{alignment},{left},{right},{round(vertical * ratio)},1\n")
         file.write("\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n")
         if brand.show_title:
             title_cap = int((1080 - brand.margin_left - brand.margin_right) / (brand.title_size * 0.60))
             parts = list(split_long(Token(0, 1, clip.title), title_cap))[:2]
             title = r"\N".join(ass_text(part.text.strip()) for part in parts)
-            title_end = min(3, duration if duration is not None else clip.end - clip.start)
-            file.write(f"Dialogue: 0,0:00:00.00,{clock(title_end, True)},Title,,0,0,0,,{title}\n")
+            title_end = min(ass_limit, offset + brand.title_duration)
+            file.write(f"Dialogue: 0,{clock(offset, True)},{clock(title_end, True)},Title,,0,0,0,,{title}\n")
         terms = brand.keywords or [*(glossary or []), *(tag.lstrip("#") for tag in clip.hashtags)]
         for cue in cues:
             parts = []
@@ -239,5 +245,6 @@ def write_cues(cues: list[Cue], clip: Highlight, stem: Path, brand: Brand,
                 used_accent |= marked != raw
                 parts.append(marked)
             value = r"\N".join(parts)
-            file.write(f"Dialogue: 0,{clock(cue.start, True)},{clock(cue.end, True)},Caption,,0,0,0,,{value}\n")
+            end = min(ass_limit, offset + cue.end)
+            file.write(f"Dialogue: 0,{clock(offset + cue.start, True)},{clock(end, True)},Caption,,0,0,0,,{value}\n")
     return len(cues)

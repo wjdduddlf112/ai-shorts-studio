@@ -12,6 +12,7 @@ from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from app.branding import plan_brand
 from app.config import AutoEdit, Settings
 from app.layout import choose
 from app.media import probe
@@ -127,7 +128,8 @@ def read_edit(clip: Clip, directory: Path, show_title: bool) -> Edit:
     if source.is_file():
         data = json_read(source)
         return Edit(title=highlight.title, start=highlight.start, end=highlight.end, layout=highlight.layout,
-                    show_title=show_title, captions=data["captions"], options=data["options"])
+                    show_title=data.get("branding", {}).get("top_title", show_title),
+                    captions=data["captions"], options=data["options"])
     captions = []
     path = directory / (clip.stem + ".srt")
     if path.is_file():
@@ -214,12 +216,13 @@ def render_edit(clip: Clip, edit: Edit, settings: Settings, progress: Progress |
             generated = Path(temp) / "result"
             generated.mkdir()
             captions = timeline.captions(edited_cues(edit, line_capacity(settings.brand)))
+            branding = plan_brand(clip.source, edit.start, timeline, captions, settings.brand, settings.render.fps)
             count = write_cues(captions, highlight, generated / clip.stem, settings.brand,
                                settings.render, family, list(settings.whisper.glossary),
-                               emphasis=edit.options.emphasis, duration=timeline.duration)
+                               emphasis=edit.options.emphasis, duration=timeline.duration, offset=branding.offset)
             update(20, "render")
             metadata = render(clip.source, info, highlight, plan, generated, clip.stem, settings,
-                              metadata_title=edit.title, timeline=timeline,
+                              metadata_title=edit.title, timeline=timeline, branding=branding,
                               progress=(lambda value: update(20 + int(76 * value), "render")) if progress else None)
             if file_snapshot(clip.source) != snapshot:
                 raise ValueError("렌더링 중 원본 영상이 바뀌었습니다.")

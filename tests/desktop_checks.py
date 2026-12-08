@@ -20,6 +20,7 @@ from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QWidget
 
 from app import desktop
+from app.desktop_brand import BrandDialog, BrandPresets
 from app.config import Region
 from app.desktop_widgets import SettingsDialog, apply_preferences
 from app.desktop_youtube import DownloadDialog, PublishDialog
@@ -303,3 +304,46 @@ def test_youtube_dialogs_require_consent_and_audience(window):
     finally:
         download.deleteLater()
         publish.deleteLater()
+
+
+def test_channel_brand_presets_restore_and_preserve_distinct_styles(window, tmp_path, monkeypatch):
+    from app.branding import make_sound
+
+    custom = make_sound("key", tmp_path / "내 효과음.wav")
+
+    def save_first(dialog):
+        assert dialog.title_enabled.isChecked()
+        dialog.name.setText("강의 채널")
+        dialog.title_color.setText("#00CCAA")
+        dialog.sounds["key"].set_path(custom)
+        dialog.duck.setValue(82)
+        dialog.accept()
+        return dialog.result()
+
+    monkeypatch.setattr(BrandDialog, "exec", save_first)
+    window.brand_button.click()
+    assert window.settings.brand.audio.effects["key"] == custom
+
+    def save_second(dialog):
+        dialog.selected.setCurrentIndex(dialog.selected.findData(""))
+        dialog.name.setText("인터뷰 채널")
+        dialog.title_enabled.setChecked(False)
+        dialog.title_color.setText("#FECA77")
+        dialog.accept()
+        return dialog.result()
+
+    monkeypatch.setattr(BrandDialog, "exec", save_second)
+    window.brand_button.click()
+    saved = BrandPresets.model_validate_json(window.store.value("brand-presets"))
+    assert saved.active == "인터뷰 채널" and not window.settings.brand.show_title
+    assert saved.entries["강의 채널"].audio.ducking == 82
+
+    def restore(dialog):
+        dialog.selected.setCurrentIndex(dialog.selected.findData("강의 채널"))
+        assert dialog.title_color.text() == "#00CCAA"
+        dialog.accept()
+        return dialog.result()
+
+    monkeypatch.setattr(BrandDialog, "exec", restore)
+    window.brand_button.click()
+    assert window.settings.brand.show_title and window.settings.brand.audio.effects["key"] == custom

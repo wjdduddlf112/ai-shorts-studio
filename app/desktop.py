@@ -15,6 +15,7 @@ from PySide6.QtWidgets import (
 )
 
 from app.config import ROOT, Settings, load_settings
+from app.desktop_brand import BrandDialog, BrandPresets
 from app.desktop_widgets import LAYOUTS, STYLE, Editor, Preview, SettingsDialog, apply_preferences, button, divider, label
 from app.desktop_youtube import PRIVACY, ChannelDialog, DownloadDialog, PublishDialog
 from app.editing import Clip, jobs_in, read_edit, render_edit, source_captions
@@ -77,6 +78,12 @@ class StudioWindow(QMainWindow):
         self.settings = settings
         self.store = store
         self.publisher = Publisher()
+        self.base_brand = settings.brand
+        try:
+            self.brand_presets = BrandPresets.model_validate_json(store.value("brand-presets", "{}"))
+        except (TypeError, ValueError):
+            self.brand_presets = BrandPresets()
+        self.settings.brand = self.brand_presets.entries.get(self.brand_presets.active, self.base_brand)
         try:
             self.posting = json.loads(store.value("youtube-posting", "{}"))
             if not isinstance(self.posting, dict):
@@ -109,6 +116,7 @@ class StudioWindow(QMainWindow):
         self.watch_button.setCheckable(True)
         self.watch_button.setToolTip("input 폴더에 복사가 끝난 영상을 자동으로 처리합니다.")
         self.settings_button = button("설정")
+        self.brand_button = button("채널 브랜드")
         self.open_button = button("결과 폴더 열기")
         self.queue_view = QListWidget()
         self.queue_view.setAccessibleName("작업 대기열")
@@ -143,6 +151,7 @@ class StudioWindow(QMainWindow):
         self.start_button.clicked.connect(self.start_queue)
         self.watch_button.toggled.connect(self.toggle_watch)
         self.settings_button.clicked.connect(self.open_settings)
+        self.brand_button.clicked.connect(self.open_brand)
         self.open_button.clicked.connect(self.open_folder)
         self.results.currentIndexChanged.connect(self.load_clips)
         self.clips.currentRowChanged.connect(self.load_clip)
@@ -163,7 +172,7 @@ class StudioWindow(QMainWindow):
         bar.setContentsMargins(20, 13, 20, 13)
         bar.addWidget(label("AI Shorts Studio", "appName"))
         bar.addStretch(1)
-        for widget in (self.watch_button, self.open_button, self.channel_button, self.settings_button):
+        for widget in (self.watch_button, self.open_button, self.channel_button, self.brand_button, self.settings_button):
             bar.addWidget(widget)
         outer.addWidget(header)
 
@@ -426,6 +435,7 @@ class StudioWindow(QMainWindow):
         idle = self.task is None
         self.start_button.setEnabled(idle and not self.watch_button.isChecked() and bool(self.pending()))
         self.settings_button.setEnabled(idle and not self.watch_button.isChecked())
+        self.brand_button.setEnabled(idle and not self.watch_button.isChecked())
         self.url_button.setEnabled(idle and not self.watch_button.isChecked())
         self.channel_button.setEnabled(idle and not self.watch_button.isChecked())
         self.publish_button.setEnabled(idle and self.active is not None)
@@ -579,9 +589,11 @@ class StudioWindow(QMainWindow):
                     saved = json_read(version / "edit.json")
                     title = saved["title"]
                     duration = saved["end"] - saved["start"]
-                    summary = json_read(version / "report.json").get("timeline", {})
+                    report = json_read(version / "report.json")
+                    summary = report.get("verified_output", {}).get("branding") or report.get("timeline", {})
                 else:
-                    summary = json_read(clip.job / f"{clip.stem}.source.json")["timeline"]
+                    report = json_read(clip.job / f"{clip.stem}.source.json")
+                    summary = report.get("branding") or report["timeline"]
                 duration = summary.get("duration", duration)
             except (OSError, ValueError, KeyError, TypeError):
                 pass
@@ -728,9 +740,40 @@ class StudioWindow(QMainWindow):
         try:
             if dialog.exec() and dialog.saved:
                 self.settings = dialog.saved
-                self.store.setValue("preferences", json.dumps(dialog.values(), ensure_ascii=False))
+                preferences = dialog.values()
+                if self.brand_presets.active in self.brand_presets.entries:
+                    self.brand_presets.entries[self.brand_presets.active] = self.settings.brand
+                    self.store.setValue("brand-presets", self.brand_presets.model_dump_json())
+                    try:
+                        prior = json.loads(self.store.value("preferences", "{}"))
+                    except (TypeError, ValueError):
+                        prior = {}
+                    preferences["brand"] = prior.get("brand", {}) if isinstance(prior, dict) else {}
+                else:
+                    self.base_brand = self.settings.brand
+                self.store.setValue("preferences", json.dumps(preferences, ensure_ascii=False))
                 self.store.sync()
                 self.set_status("설정을 저장했습니다. 다음 분석과 렌더링에 적용됩니다.")
+        finally:
+            dialog.deleteLater()
+
+    def open_brand(self):
+        try:
+            connected = self.publisher.vault.read("account").get("channel", {}).get("title", "")
+        except (OSError, ValueError):
+            connected = ""
+        dialog = BrandDialog(self.base_brand, self.brand_presets, connected, self)
+        try:
+            if not dialog.exec():
+                return
+            self.brand_presets = dialog.presets
+            name = self.brand_presets.active
+            self.settings.brand = self.brand_presets.entries[name]
+            self.store.setValue("brand-presets", self.brand_presets.model_dump_json())
+            self.store.sync()
+            if self.active and self.baseline and self.editor.show_title.isChecked() == self.baseline["show_title"]:
+                self.editor.show_title.setChecked(self.settings.brand.show_title)
+            self.set_status(f"브랜드 적용 · {name or '기본 브랜드'}")
         finally:
             dialog.deleteLater()
 

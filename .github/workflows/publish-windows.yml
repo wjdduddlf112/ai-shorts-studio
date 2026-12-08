@@ -56,12 +56,14 @@ jobs:
 
           ## 검증 및 샘플
 
-          - Windows Server 2022 x64에서 기존 테스트 36개와 편집·YouTube 추가 테스트, 한글 경로의 v0.4.0 업데이트, 기존 환경·데이터 보존, 복구·진단과 GUI 미리보기를 확인했습니다.
-          - \`gui-windows.png\`는 설치된 Windows GUI 화면입니다. \`test-short.mp4\`와 \`test-short.srt\`는 합성 영상, 테스트 톤, 가상 한국어 대본에 무음 정리와 1.25배속을 적용한 결과입니다.
+          - Windows Server 2022 x64에서 기존 45개 테스트와 브랜드 테스트, 한글 경로의 v0.5.0 업데이트, 기존 파일·설정 보존, 복구와 GUI 미리보기를 확인했습니다.
+          - \`test-short.mp4\`에는 상단 타이틀, 인트로·아웃트로, 시그니처·이벤트 효과음, 배경음악과 덕킹을 넣었습니다. 합성 원본과 가상 한국어 대본을 사용했습니다. \`test-short.srt\`와 \`brand-report.json\`에 출력 자막과 효과음의 시각을 기록했습니다.
+          - 시작 메뉴에서 앱을 열고 **채널 브랜드**를 선택하면 프리셋을 만들고 기본 효과음 6개를 CC0 WAV로 저장할 수 있습니다. \`gui-windows.png\`는 설치된 프로그램 화면입니다.
           - YouTube OAuth·예약·업로드 재개와 중복 방지는 모의 환경으로 확인했습니다. 실제 Google 채널을 연결한 게시, 소비자용 Windows 10/11의 외부 도구 최초 설치 및 NVIDIA CUDA 추론은 실기 검증이 필요합니다.
 
           [Windows 빌드와 테스트 기록](https://github.com/$GH_REPO/actions/runs/$BUILD_RUN)
           EOF
           gh release create "$RELEASE_TAG" --verify-tag --title "AI Shorts Studio $RELEASE_TAG" \
             --notes-file release-notes.md "release/dist/$installer" "release/dist/$installer.sha256" \
-            release/windows-proof/gui-windows.png release/windows-proof/test-short.mp4 release/windows-proof/test-short.srt
+            release/windows-proof/gui-windows.png release/windows-proof/test-short.mp4 \
+            release/windows-proof/test-short.srt release/windows-proof/brand-report.json

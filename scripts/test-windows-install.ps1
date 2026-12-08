@@ -16,19 +16,19 @@ if ($process.ExitCode -ne 2 -or (Get-Content -LiteralPath $sentinel) -ne 'keep e
 }
 
 $target = Join-Path $env:RUNNER_TEMP 'AI Shorts Studio install 검증'
-$previous = Join-Path $env:RUNNER_TEMP 'AI-Shorts-Studio-0.4.0-win-x64.exe'
-Invoke-WebRequest -Uri 'https://github.com/wjdduddlf112/ai-shorts-studio/releases/download/v0.4.0/AI-Shorts-Studio-0.4.0-win-x64.exe' -OutFile $previous
-$previousDigest = '217bdead1447f3479df82b95c5914042558f12dc787c6e9f71cd682abbbadfe4'
+$previous = Join-Path $env:RUNNER_TEMP 'AI-Shorts-Studio-0.5.0-win-x64.exe'
+Invoke-WebRequest -Uri 'https://github.com/wjdduddlf112/ai-shorts-studio/releases/download/v0.5.0/AI-Shorts-Studio-0.5.0-win-x64.exe' -OutFile $previous
+$previousDigest = '7a619c42d2e1c87937d96a8fea254f401a53aaae8ad15177dfaef685717b0a0e'
 if ((Get-FileHash -LiteralPath $previous -Algorithm SHA256).Hash -ne $previousDigest) {
     throw 'The previous installer did not match its published checksum.'
 }
 $process = Start-Process -FilePath $previous -ArgumentList "/S /D=$target" -PassThru -Wait
 $marker = Join-Path $target '.studio-installed'
-if ($process.ExitCode -ne 0 -or (Get-Content -LiteralPath $marker) -ne '0.4.0') {
-    throw 'Could not install v0.4.0 before the upgrade test.'
+if ($process.ExitCode -ne 0 -or (Get-Content -LiteralPath $marker) -ne '0.5.0') {
+    throw 'Could not install v0.5.0 before the upgrade test.'
 }
 $config = Join-Path $target 'config\default.yaml'
-Add-Content -LiteralPath $config -Value '# Keep this v0.4.0 configuration'
+Add-Content -LiteralPath $config -Value '# Keep this v0.5.0 configuration'
 $configDigest = (Get-FileHash -LiteralPath $config).Hash
 foreach ($folder in 'input', 'output', 'models', 'cache', '.venv') {
     $data = Join-Path $target $folder
@@ -38,7 +38,7 @@ foreach ($folder in 'input', 'output', 'models', 'cache', '.venv') {
 $process = Start-Process -FilePath $installer[0].FullName -ArgumentList "/S /D=$target" -PassThru -Wait
 $expectedVersion = $installer[0].Name -replace '^AI-Shorts-Studio-(.*)-win-x64\.exe$', '$1'
 if ($process.ExitCode -ne 0 -or (Get-Content -LiteralPath $marker) -ne $expectedVersion) {
-    throw "The v0.4.0 upgrade failed with exit $($process.ExitCode)."
+    throw "The v0.5.0 upgrade failed with exit $($process.ExitCode)."
 }
 if ((Get-FileHash -LiteralPath $config).Hash -ne $configDigest) { throw 'Upgrade changed the previous configuration.' }
 foreach ($folder in 'input', 'output', 'models', 'cache', '.venv') {
@@ -104,4 +104,4 @@ foreach ($kept in 'input\Windows-smoke.mp4', 'output', 'logs\windows-bootstrap.l
 if (-not (Get-ChildItem -LiteralPath (Join-Path $target 'output') -Recurse -File -Filter 'short_01.mp4')) {
     throw 'Uninstall removed the rendered short.'
 }
-Write-Host 'Windows v0.4.0 upgrade, repair, diagnostics, yt-dlp runtime, short rendering, GUI preview, and uninstall passed.'
+Write-Host 'Windows v0.5.0 upgrade, repair, diagnostics, yt-dlp runtime, short rendering, GUI preview, and uninstall passed.'

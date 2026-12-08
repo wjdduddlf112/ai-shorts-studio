@@ -11,6 +11,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from uuid import uuid4
 
+from app.branding import plan_brand
 from app.config import Settings
 from app.hardware import Hardware, ollama_profile
 from app.highlight import discover
@@ -27,7 +28,7 @@ from app.validation import (
 )
 
 LOGGER = logging.getLogger(__name__)
-PIPELINE_VERSION = 6
+PIPELINE_VERSION = 7
 Progress = Callable[[int, str], None]
 
 
@@ -68,7 +69,7 @@ class Pipeline:
         uses_ollama = self.settings.highlights.mode != "rules" or self.settings.brand.review_with_ollama
         data["ollama_available"] = (model if uses_ollama
                                     and model in self.hw.ollama_models else None)
-        data["logo_hash"] = digest_file(self.settings.brand.logo) if self.settings.brand.logo else None
+        data["brand_assets"] = {str(path): digest_file(path) for path in self.settings.brand.assets()}
         return hashlib.sha256(json.dumps(data, sort_keys=True).encode()).hexdigest()[:12]
 
     def _completed(self, directory: Path, digest: str, revision: str) -> bool:
@@ -194,11 +195,13 @@ class Pipeline:
             capacity = line_capacity(brand)
             source_cues = cues_for(reviewed, clip, capacity)
             captions = cues_from_tokens(timeline.tokens(tokens_for(reviewed, clip)), capacity, timeline.duration)
+            branding = plan_brand(source, clip.start, timeline, captions, brand, self.settings.render.fps)
             count = write_cues(captions, clip, target / name, brand, self.settings.render,
                                family, list(self.settings.whisper.glossary), emphasis=self.settings.edit.emphasis,
-                               duration=timeline.duration)
+                               duration=timeline.duration, offset=branding.offset)
             json_write(target / f"{name}.source.json", {
                 "options": self.settings.edit.model_dump(), "timeline": timeline.data(),
+                "branding": branding.data(brand),
                 "captions": [{"start": round(cue.start + clip.start, 3), "end": round(cue.end + clip.start, 3),
                               "text": " ".join(cue.lines)} for cue in source_cues],
             })
@@ -208,9 +211,9 @@ class Pipeline:
             if self.progress:
                 encoding(0)
             metadata = render(source, info, clip, plan, target, name, self.settings,
-                              progress=encoding if self.progress else None, timeline=timeline)
+                              progress=encoding if self.progress else None, timeline=timeline, branding=branding)
             report["clips"].append({
-                "title": clip.title, "summary": clip.summary, "start": clip.start, "end": clip.end, "duration": timeline.duration,
+                "title": clip.title, "summary": clip.summary, "start": clip.start, "end": clip.end, "duration": branding.duration,
                 "files": [name + suffix for suffix in (".mp4", ".srt", ".ass", ".source.json")],
                 "subtitle_cues": count, "layout": plan.mode, "layout_reason": plan.reason,
                 "timeline": timeline.data(),

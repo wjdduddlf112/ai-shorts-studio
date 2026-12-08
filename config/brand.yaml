@@ -14,7 +14,7 @@ margin_bottom: 400
 max_line_cells: 24
 review_with_ollama: false
 keywords: []
-show_title: false
+show_title: true
 title_size: 46
 title_margin_top: 195
 logo: null

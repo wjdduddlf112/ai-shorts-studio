@@ -4,7 +4,7 @@
 
 ## Windows 데스크톱
 
-1. GitHub Releases에서 `AI-Shorts-Studio-0.5.0-win-x64.exe`를 내려받아 실행합니다. 설치 프로그램은 사용자 계정의 `%LOCALAPPDATA%\Programs\AI Shorts Studio`에 설치합니다. 기존 설치를 업데이트할 때는 앱을 닫고 같은 폴더에 설치하세요. 설정, 입력·출력 영상, 모델, 캐시를 보존합니다. 배포 EXE는 코드 서명 없이 제공되며, 함께 제공되는 SHA-256으로 확인할 수 있습니다. [GitHub Releases](https://github.com/wjdduddlf112/ai-shorts-studio/releases/latest)
+1. GitHub Releases에서 `AI-Shorts-Studio-0.5.1-win-x64.exe`를 내려받아 실행합니다. 설치 프로그램은 사용자 계정의 `%LOCALAPPDATA%\Programs\AI Shorts Studio`에 설치합니다. 기존 설치를 업데이트할 때는 앱을 닫고 같은 폴더에 설치하세요. 설정, 입력·출력 영상, 모델, 캐시를 보존합니다. 배포 EXE는 코드 서명 없이 제공되며, 함께 제공되는 SHA-256으로 확인할 수 있습니다. [GitHub Releases](https://github.com/wjdduddlf112/ai-shorts-studio/releases/latest)
 2. 완료 화면이나 시작 메뉴에서 **AI Shorts Studio**를 실행합니다. 첫 실행은 Windows App Installer의 `winget`으로 필요한 Python·FFmpeg·Ollama를 설치하고, 메모리와 CUDA 상태에 맞는 Whisper·Ollama 모델을 준비합니다. 처음에는 인터넷 연결과 모델을 내려받을 디스크 공간이 필요합니다. 호환 CUDA를 쓸 수 없으면 Whisper는 CPU로 동작합니다.
 3. 시작 메뉴의 **AI Shorts Studio Diagnose**로 도구·GPU 상태를 확인하고, **AI Shorts Studio Repair**로 설치를 복구할 수 있습니다. 복구 작업은 입력 영상, 생성된 쇼츠, 캐시와 모델을 보존합니다. 설치·복구 로그는 설치 폴더의 `logs/windows-bootstrap.log`에 기록됩니다.
 
@@ -21,6 +21,13 @@ powershell -ExecutionPolicy Bypass -File scripts/setup.ps1 -Desktop
 - **설정**에서 Whisper·Ollama 모델, 연산 장치, 자막 글꼴·색·여백을 바꿀 수 있습니다. 설정은 GUI에 저장됩니다. 실행 오류는 `logs/desktop.log`에서 확인하세요.
 
 직접 실행하려면 `.\.venv\Scripts\python.exe -m app.desktop`를 사용하세요. GUI 의존성은 `-Desktop`을 지정할 때만 설치됩니다.
+
+### 채널 브랜드
+
+- **채널 브랜드 → 상단 타이틀**에서 AI가 선정한 타이틀의 글꼴, 색, 크기, 위치, 표시 시간을 설정합니다. 기본값은 켜짐입니다. 개별 쇼츠의 타이틀은 편집 표에서 수정할 수 있습니다.
+- **영상과 믹스**에서 각각 30초 이하의 인트로·아웃트로와 배경음악을 선택합니다. 배경음악과 효과음의 음량은 별도로 설정하고, 덕킹 강도를 조절해 발언이 있는 동안 배경음악을 낮출 수 있습니다. 인트로가 있으면 본편의 타이틀과 SRT·ASS도 그 길이만큼 이동합니다.
+- **효과음 등록**에서 시작·종료, 핵심 발언, 통계, 반전, 장면 전환에 쓸 파일을 바꿀 수 있습니다. 등록한 효과음은 처음 약 0.54초를 사용합니다. **기본 효과음 6종 WAV 저장**으로 프로그램이 합성한 소리를 CC0 WAV로 내보낼 수 있습니다. [CC0](https://creativecommons.org/publicdomain/zero/1.0/)
+- 채널 이름을 입력한 뒤 **프리셋 저장 및 적용**을 누릅니다. 다른 채널 작업은 저장한 프리셋을 불러와 적용하세요. 이 화면에서 연결된 YouTube 채널 이름을 가져올 수도 있습니다. 미디어는 선택한 경로에서 읽으므로 원본을 이동한 경우 파일을 다시 지정하세요.
 
 ### YouTube 다운로드와 게시
 
