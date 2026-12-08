@@ -36,8 +36,8 @@ render:
   width: 1080
   height: 1920
   fps: 30
-  crf: 20
-  preset: veryfast
+  crf: 18
+  preset: medium
   threads: 0
   normalize_audio: true
   integrated_lufs: -16

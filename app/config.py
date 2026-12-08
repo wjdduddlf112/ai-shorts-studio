@@ -109,12 +109,15 @@ class Layout(ConfigModel):
     slides_share: float = Field(0.52, ge=0.35, le=0.65)
 
 
+RENDER_QUALITY = {"fast": (20, "veryfast"), "high": (18, "medium"), "maximum": (16, "slow")}
+
+
 class Render(ConfigModel):
     width: int = Field(1080, ge=180, le=2160)
     height: int = Field(1920, ge=320, le=3840)
     fps: int = Field(30, ge=15, le=60)
-    crf: int = Field(20, ge=14, le=35)
-    preset: Literal["ultrafast", "superfast", "veryfast", "faster", "fast", "medium", "slow"] = "veryfast"
+    crf: int = Field(18, ge=14, le=35)
+    preset: Literal["ultrafast", "superfast", "veryfast", "faster", "fast", "medium", "slow"] = "medium"
     threads: int = Field(0, ge=0, le=64)
     normalize_audio: bool = True
     integrated_lufs: float = Field(-16, ge=-30, le=-10)

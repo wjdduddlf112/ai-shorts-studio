@@ -244,6 +244,7 @@ def test_preferences_preserve_existing_config_and_validate_colors(window, settin
         self.device.setCurrentIndex(self.device.findData("cpu"))
         self.size.setValue(74)
         self.accent_color.setText("#88EECC")
+        self.quality.setCurrentIndex(self.quality.findData("maximum"))
         self.accept()
         return self.result()
 
@@ -252,6 +253,14 @@ def test_preferences_preserve_existing_config_and_validate_colors(window, settin
     saved = apply_preferences(settings, json.loads(window.store.value("preferences")))
     assert (saved.whisper.model, saved.whisper.device, saved.brand.font_size) == ("small", "cpu", 74)
     assert saved.brand.accent_color == "#88EECC" and saved.paths == settings.paths
+    assert (saved.render.crf, saved.render.preset) == (16, "slow")
+    custom = SettingsDialog(settings)
+    try:
+        assert custom.quality.currentData() == "custom"
+        assert custom.values()["render"]["preset"] == settings.render.preset
+        assert custom.values()["render"]["crf"] == settings.render.crf
+    finally:
+        custom.deleteLater()
 
 
 def test_watch_reuses_stability_checks_and_stops(window, settings, monkeypatch):

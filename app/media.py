@@ -160,6 +160,9 @@ class Media:
     video_index: int
     audio_streams: list[dict]
     format: str
+    video_bitrate: int | None = None
+    file_bitrate: int | None = None
+    file_size_bytes: int | None = None
 
     @property
     def audio_index(self) -> int | None:
@@ -205,6 +208,9 @@ def probe(path: Path) -> Media:
         aspect_ratio="", sample_aspect=pixel_aspect, rotation=rotation, video_index=video["index"],
         audio_streams=[item for item in streams if item["codec_type"] == "audio"],
         format=details.get("format_name", ""),
+        video_bitrate=int(number(video.get("bit_rate"))) or None,
+        file_bitrate=int(number(details.get("bit_rate"))) or None,
+        file_size_bytes=int(number(details.get("size"))) or None,
     )
     aspect = Fraction(*media.display_size)
     return replace(media, aspect_ratio=f"{aspect.numerator}:{aspect.denominator}")

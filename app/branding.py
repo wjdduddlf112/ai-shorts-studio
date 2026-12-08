@@ -173,7 +173,7 @@ def assemble(args: list[str], graph: list[str], next_input: int, video: str, aud
             if segment:
                 args.extend(["-i", str(segment.path.resolve())])
                 width, height = segment.media.display_size
-                graph.append(f"[{next_input}:{segment.media.video_index}]scale={width}:{height},setsar=1,"
+                graph.append(f"[{next_input}:{segment.media.video_index}]scale={width}:{height}:flags=lanczos,setsar=1,"
                              f"{fit_filter},fps={conf.fps}[{label}_fit]")
                 video_stream = f"{label}_fit"
                 audio_stream = (f"{next_input}:{segment.media.audio_index}"

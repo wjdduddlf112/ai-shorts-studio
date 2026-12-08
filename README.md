@@ -4,7 +4,7 @@
 
 ## Windows 데스크톱
 
-1. GitHub Releases에서 `AI-Shorts-Studio-0.6.0-win-x64.exe`를 내려받아 실행합니다. 설치 프로그램은 사용자 계정의 `%LOCALAPPDATA%\Programs\AI Shorts Studio`에 설치합니다. 기존 설치를 업데이트할 때는 앱을 닫고 같은 폴더에 설치하세요. 설정, 입출력 영상, 모델, 캐시와 로컬 채널 인증을 보존합니다. EXE는 코드 서명 없이 제공되며, 함께 제공되는 SHA-256으로 확인할 수 있습니다. [GitHub Releases](https://github.com/wjdduddlf112/ai-shorts-studio/releases/latest)
+1. GitHub Releases에서 `AI-Shorts-Studio-0.6.1-win-x64.exe`를 내려받아 실행합니다. 설치 프로그램은 사용자 계정의 `%LOCALAPPDATA%\Programs\AI Shorts Studio`에 설치합니다. 기존 설치를 업데이트할 때는 앱을 닫고 같은 폴더에 설치하세요. 설정, 입출력 영상, 모델, 캐시와 로컬 채널 인증을 보존합니다. EXE는 코드 서명 없이 제공되며, 함께 제공되는 SHA-256으로 확인할 수 있습니다. [GitHub Releases](https://github.com/wjdduddlf112/ai-shorts-studio/releases/latest)
 2. 완료 화면이나 시작 메뉴에서 **AI Shorts Studio**를 실행합니다. 첫 실행은 Windows App Installer의 `winget`으로 필요한 Python·FFmpeg·Ollama를 설치하고, 메모리와 CUDA 상태에 맞는 Whisper·Ollama 모델을 준비합니다. 처음에는 인터넷 연결과 모델을 내려받을 디스크 공간이 필요합니다. 호환 CUDA를 쓸 수 없으면 Whisper는 CPU로 동작합니다.
 3. 시작 메뉴의 **AI Shorts Studio Diagnose**로 도구·GPU 상태를 확인하고, **AI Shorts Studio Repair**로 설치를 복구할 수 있습니다. 복구 작업은 입력 영상, 생성된 쇼츠, 캐시와 모델을 보존합니다. 설치·복구 로그는 설치 폴더의 `logs/windows-bootstrap.log`에 기록됩니다.
 
@@ -112,7 +112,7 @@ LLM을 사용하려면 별도 터미널에서 `ollama serve`를 시작하고, `o
 | `highlights.max_clips`, `highlights.min_score` | 영상당 최대 5개입니다. 30~60초를 선호하며 15~90초를 허용합니다. 점수가 낮거나 이미 선택된 구간과 상당 부분 겹치는 후보를 제외합니다. |
 | `layout.mode` | `auto`, `face_focus`, `presentation`, `original_fit` 중 선택합니다. 안정적인 얼굴이나 PIP를 찾기 어려우면 `original_fit`을 사용합니다. |
 | `layout.pip_region`, `layout.slides_region` | 가로·세로를 각각 0~1로 정규화한 `x`, `y`, `width`, `height`로 영역을 지정합니다. PIP만 지정하면 상단에 원본 화면이 들어갑니다. `slides_share`는 슬라이드에 배정할 높이 비율입니다. |
-| `render` | 1080×1920, 30fps, H.264, AAC, yuv420p MP4입니다. `normalize_audio`는 기본 활성화되며 `integrated_lufs` −16, `true_peak_dbtp` −1.5를 목표로 FFmpeg 이중 패스 정규화를 적용합니다. |
+| `render` | 1080×1920, 30fps, H.264, AAC, yuv420p MP4입니다. 제작 설정의 출력 화질에서 빠름(CRF 20/veryfast), 고화질(CRF 18/medium), 최고화질(CRF 16/slow)을 선택합니다. 신규 설치 기본은 고화질이며 기존 설정은 유지됩니다. 전경은 Lanczos 보간을 사용합니다. 결과 보고서의 `render_quality`에서 원본·출력 비트레이트, 파일 크기, 크롭/필터 및 렌더링 조건을 확인할 수 있습니다. `normalize_audio`는 기본 활성화되며 `integrated_lufs` −16, `true_peak_dbtp` −1.5를 목표로 FFmpeg 이중 패스 정규화를 적용합니다. |
 | `brand` | 기본은 흰 자막, 파란 키워드, 어두운 외곽선, 2줄 이내입니다. 폰트, 글자 크기, 색, 위치, 강조 단어, 상단 제목과 로고를 조정할 수 있습니다. `font_dir`을 사용하면 포함할 TTF·OTF·TTC를 지정할 수 있습니다. |
 | `watch` | 기본적으로 2초마다 입력 폴더를 확인합니다. 파일 크기와 수정 시간이 15초 동안 유지되면 시작하며, Windows에서는 쓰기 핸들이 열려 있는지도 확인합니다. |
 
