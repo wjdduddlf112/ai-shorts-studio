@@ -295,6 +295,49 @@ def test_edited_caption_keeps_words_when_reflowing():
     assert cues[0].start == 0 and cues[-1].end == 4
 
 
+def test_youtube_upload_button_and_local_readiness(window, settings, tmp_path, film, korean_transcript, monkeypatch):
+    account = {}
+    monkeypatch.setattr(window.publisher.vault, "read", lambda name: account if name == "account" else {})
+    window.update_buttons()
+    window.resize(1060, 700)
+    QTest.qWait(30)
+    assert window.publish_button.isVisible() and window.publish_button.height() >= 46
+    assert window.publish_button.text() == "YouTube 업로드"
+    assert window.publish_button.isEnabled()
+    window.publish_button.click()
+    assert "쇼츠를 먼저 선택" in window.status.text()
+
+    _, job = put_job(settings, tmp_path, film, korean_transcript)
+    window.refresh_results()
+    assert "채널을 연결" in window.publish_status.text()
+    window.publish_button.click()
+    assert "채널을 연결" in window.status.text()
+    assert window.task is None
+
+    account["channel"] = {"id": "UC-test", "title": "테스트 채널"}
+    window.update_buttons()
+    assert "게시 정보 확인 가능" in window.publish_status.text()
+
+    original = window.editor.title.text()
+    window.editor.title.setText(original + " 수정")
+    assert "재렌더링" in window.publish_status.text()
+    window.publish_button.click()
+    assert "재렌더링" in window.status.text() and window.task is None
+    window.editor.title.setText(original)
+    assert "게시 정보 확인 가능" in window.publish_status.text()
+
+    path = job / (window.active.stem + ".mp4")
+    path.unlink()
+    window.publish_button.click()
+    assert "MP4 파일" in window.status.text() and window.task is None
+
+    shutil.copyfile(film, path)
+    launches = []
+    monkeypatch.setattr(window, "launch", lambda work, on_result=None: launches.append((work, on_result)))
+    window.publish_button.click()
+    assert len(launches) == 1 and callable(launches[0][1])
+
+
 def test_youtube_dialogs_require_consent_and_audience(window):
     assert window.posting.get("enabled") is not True
     download = DownloadDialog(window)
