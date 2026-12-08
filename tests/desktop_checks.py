@@ -241,6 +241,7 @@ def test_preferences_preserve_existing_config_and_validate_colors(window, settin
 
     def configure(self):
         self.model.setCurrentText("small")
+        self.content_focus.setCurrentIndex(self.content_focus.findData("baseball"))
         self.srt_mode.setCurrentIndex(self.srt_mode.findData("required"))
         self.device.setCurrentIndex(self.device.findData("cpu"))
         self.size.setValue(74)
@@ -259,6 +260,7 @@ def test_preferences_preserve_existing_config_and_validate_colors(window, settin
     assert (saved.render.crf, saved.render.preset) == (16, "slow")
     assert saved.render.burn_captions is False
     assert saved.whisper.srt_mode == "required"
+    assert saved.highlights.content_focus == "baseball"
     assert (saved.render.width, saved.render.height) == (1440, 2560)
     custom = SettingsDialog(settings)
     try:
