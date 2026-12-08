@@ -131,6 +131,11 @@ def caption_lines(tokens: list[Token], cap: int) -> tuple[str, ...] | None:
 
 
 def cues_for(transcript: Transcript, clip: Highlight, cap: int) -> list[Cue]:
+    if transcript.timing_source == "srt_segments":
+        return [Cue(max(segment.start, clip.start) - clip.start,
+                    min(segment.end, clip.end) - clip.start, tuple(segment.text.splitlines()))
+                for segment in transcript.segments
+                if min(segment.end, clip.end) - max(segment.start, clip.start) >= 0.02]
     return cues_from_tokens(tokens_for(transcript, clip), cap, clip.end - clip.start)
 
 
