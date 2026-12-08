@@ -785,3 +785,41 @@ def test_in_app_update_check_and_confirmed_download(window, tmp_path, monkeypatc
     until(lambda: window.task is None and bool(calls))
     assert calls == [(release, tmp_path)]
     assert "SHA-256 검증 완료" in window.status.text()
+
+
+def test_individual_caption_visibility_preserves_srt_and_other_clips(window, settings, tmp_path, film, korean_transcript):
+    from app.editing import read_edit
+    source, job = put_job(settings, tmp_path, film, korean_transcript)
+    settings.render.burn_captions = True
+    original = digest_file(job / "short_01.mp4")
+    original_second = digest_file(job / "short_02.mp4")
+    window.refresh_results()
+    editor = window.editor
+    assert editor.caption_display.currentData() == "inherit"
+    editor.caption_display.setCurrentIndex(editor.caption_display.findData("off"))
+    editor.title_mode.setCurrentIndex(editor.title_mode.findData("full"))
+    assert editor.edit().burn_captions is False
+    window.clips.setCurrentRow(1)
+    assert editor.caption_display.currentData() == "inherit"
+    window.clips.setCurrentRow(0)
+    assert editor.caption_display.currentData() == "off"
+    editor.render_button.click()
+    until(lambda: window.task is None, timeout=20000)
+    output = window.active_directory
+    assert output != job
+    assert json_read(output / "edit.json")["burn_captions"] is False
+    assert json_read(output / "report.json")["burn_captions"] is False
+    assert "기존 자막입니다." in (output / "short_01.srt").read_text(encoding="utf-8-sig")
+    ass = (output / "short_01.ass").read_text(encoding="utf-8-sig")
+    assert not any(",Caption," in line for line in ass.splitlines() if line.startswith("Dialogue:"))
+    assert any(",Title," in line for line in ass.splitlines() if line.startswith("Dialogue:"))
+    assert read_edit(window.active, output).burn_captions is False
+    assert settings.render.burn_captions is True
+    assert digest_file(job / "short_01.mp4") == original
+    assert digest_file(job / "short_02.mp4") == original_second
+    window.clips.setCurrentRow(1)
+    assert editor.caption_display.currentData() == "inherit"
+    editor.caption_display.setCurrentIndex(editor.caption_display.findData("on"))
+    assert editor.edit().burn_captions is True
+    window.clips.setCurrentRow(0)
+    assert editor.caption_display.currentData() == "off"
