@@ -6,6 +6,7 @@ import logging
 import sys
 import time
 from pathlib import Path
+from subprocess import TimeoutExpired
 
 from PySide6.QtCore import QCoreApplication, QEvent, QSettings, QThread, QTimer, Qt, QUrl, Signal
 from PySide6.QtGui import QDesktopServices, QFont, QFontDatabase, QFontMetrics, QKeySequence, QShortcut
@@ -25,6 +26,8 @@ from app.hardware import inspect, ollama_profile
 from app.local_llm import Ollama
 from app.title_candidates import title_candidates
 from app.pipeline import Pipeline, videos_in
+from app.media import probe
+from app.youtube_auth import NetworkError, YouTubeError
 from app.validation import VIDEO_SUFFIXES, Transcript, json_read, json_write
 from app.watcher import Watcher
 from app.youtube_download import download
@@ -363,31 +366,94 @@ class StudioWindow(QMainWindow):
         captions = " ".join(line for line in lines if line.strip() and not line.isdecimal() and " --> " not in line)
         return metadata_for(title, summary, captions, settings)
 
-    def publish_readiness(self):
-        """Local preflight only: do not refresh OAuth or hash video files in the UI."""
+    def publish_issues(self):
+        """Return local, actionable issues without network or large file reads."""
         if self.task:
-            return ["현재 다른 작업이 진행 중입니다."], None
+            return [("busy", "현재 다른 작업이 진행 중입니다.")], None
         clip, directory = self.active, self.active_directory
-        if not clip or not directory:
-            return ["업로드할 쇼츠를 먼저 선택해 주세요."], None
         problems = []
-        if (clip.job, clip.stem) in self.drafts:
-            problems.append("편집을 반영하려면 쇼츠를 재렌더링한 뒤 게시하세요.")
-        path = directory / (clip.stem + ".mp4")
-        try:
-            if not path.is_file() or path.stat().st_size <= 0:
-                problems.append("렌더링된 MP4 파일이 없거나 비어 있습니다.")
-        except OSError:
-            problems.append("렌더링된 MP4 파일을 읽을 수 없습니다.")
+        if not clip or not directory:
+            problems.append(("select", "업로드할 쇼츠를 먼저 선택해 주세요."))
+        else:
+            if (clip.job, clip.stem) in self.drafts:
+                problems.append(("render", "편집을 반영하려면 쇼츠를 재렌더링한 뒤 게시하세요."))
+            path = directory / (clip.stem + ".mp4")
+            try:
+                if not path.is_file() or path.stat().st_size <= 0:
+                    problems.append(("render", "렌더링된 MP4 파일이 없거나 비어 있습니다."))
+            except OSError:
+                problems.append(("render", "렌더링된 MP4 파일을 읽을 수 없습니다."))
         channel = None
         try:
             channel = self.publisher.vault.read("account").get("channel")
             if not isinstance(channel, dict) or not channel.get("id"):
                 channel = None
-                problems.append("YouTube 채널 메뉴에서 먼저 채널을 연결하세요.")
-        except (OSError, ValueError):
-            problems.append("로컬 YouTube 연결 정보를 읽을 수 없습니다.")
+                problems.append(("channel", "YouTube 채널 메뉴에서 먼저 채널을 연결하세요."))
+        except (OSError, ValueError, AttributeError):
+            problems.append(("reconnect", "로컬 YouTube 연결 정보를 읽을 수 없습니다."))
+        if any(code == "render" for code, _ in problems) and (not clip or not clip.source.is_file()):
+            problems = [("folder", message + " 원본 영상 위치를 확인하세요.") if code == "render" else (code, message)
+                        for code, message in problems]
         return problems, channel
+
+    def publish_readiness(self):
+        issues, channel = self.publish_issues()
+        return [message for _, message in issues], channel
+
+    def focus_upload_clip(self):
+        self.clips.setFocus()
+        if self.clips.count() and self.clips.currentRow() < 0:
+            self.clips.setCurrentRow(0)
+
+    def reconnect_youtube(self):
+        if self.task:
+            return
+        path, _ = QFileDialog.getOpenFileName(self, "데스크톱 OAuth 클라이언트 JSON", "", "JSON (*.json)")
+        if not path:
+            return
+        if QMessageBox.question(self, "YouTube 다시 연결", "Google 로그인으로 연결 정보를 갱신할까요? 기존 업로드 이력은 유지됩니다.") != QMessageBox.StandardButton.Yes:
+            return
+        def connected(channel):
+            if self.posting.get("channel_id") != channel["id"]:
+                self.save_posting({})
+            self.update_buttons()
+            self.set_status(f"YouTube 채널 연결 완료 · {channel['title']}")
+        self.launch(lambda _: self.publisher.account.connect(Path(path)), connected)
+
+    def show_publish_issues(self, issues):
+        self.set_status(" · ".join(message for _, message in issues), True)
+        if self.task:
+            return
+        actions = {
+            "select": ("쇼츠 선택하기", self.focus_upload_clip),
+            "channel": ("채널 연결하기", self.youtube_channel),
+            "reconnect": ("다시 인증하기", self.reconnect_youtube),
+            "render": ("재렌더링하기", self.rerender),
+            "folder": ("결과 폴더 확인", self.open_folder),
+            "history": ("기존 업로드 확인", self.youtube_channel),
+            "retry": ("다시 확인하기", self.prepare_publish),
+            "edit": ("편집 정보 확인", lambda: self.editor.title.setFocus()),
+        }
+        dialog = QMessageBox(self)
+        dialog.setWindowTitle("YouTube 업로드 준비")
+        dialog.setIcon(QMessageBox.Icon.Warning)
+        dialog.setText("업로드 전에 다음 항목을 확인하세요.")
+        dialog.setInformativeText("\n".join("• " + message for _, message in issues))
+        choices = {}
+        for code in dict.fromkeys(code for code, _ in issues):
+            if code in actions:
+                name, action = actions[code]
+                choices[dialog.addButton(name, QMessageBox.ButtonRole.ActionRole)] = action
+        close = dialog.addButton("닫기", QMessageBox.ButtonRole.RejectRole)
+        dialog.setDefaultButton(close)
+        dialog.setEscapeButton(close)
+        try:
+            dialog.exec()
+            action = choices.get(dialog.clickedButton())
+        finally:
+            dialog.deleteLater()
+        if action and not self.task:
+            action()
 
     def update_publish_button(self):
         problems, _ = self.publish_readiness()
@@ -403,16 +469,16 @@ class StudioWindow(QMainWindow):
         self.publish_status.style().polish(self.publish_status)
 
     def prepare_publish(self):
-        problems, channel = self.publish_readiness()
+        issues, channel = self.publish_issues()
         self.update_publish_button()
-        if problems:
-            self.set_status(" · ".join(problems), True)
+        if issues:
+            self.show_publish_issues(issues)
             return
         clip, directory = self.active, self.active_directory
         try:
             edit = read_edit(clip, directory)
         except (OSError, ValueError) as exc:
-            self.set_status(str(exc), True)
+            self.show_publish_issues([("render" if clip.source.is_file() else "folder", f"편집 정보를 읽을 수 없습니다. {exc}")])
             return
         path = directory / (clip.stem + ".mp4")
         settings = self.settings.model_copy(deep=True)
@@ -421,6 +487,33 @@ class StudioWindow(QMainWindow):
 
         def work(task):
             task.progress.emit(15, "metadata")
+            problems = []
+            try:
+                probe(path)
+            except (OSError, ValueError, RuntimeError, TimeoutExpired):
+                problems.append(("render" if clip.source.is_file() else "folder", "MP4 영상 정보를 확인할 수 없습니다."))
+            if not problems:
+                try:
+                    record = self.publisher.upload_record(path, channel["id"])
+                    if record.get("status") == "published":
+                        problems.append(("history", "이미 업로드된 영상입니다. 기존 게시 이력을 확인하세요."))
+                    elif record.get("status") == "uncertain":
+                        problems.append(("history", "이전 업로드 결과가 불확실합니다. YouTube Studio에서 확인하세요."))
+                except (OSError, ValueError, RuntimeError):
+                    problems.append(("history", "게시 이력을 읽을 수 없습니다. 중복 게시 방지를 위해 확인하세요."))
+            if not problems:
+                try:
+                    saved = self.publisher.vault.read("account")
+                    if saved.get("channel", {}).get("id") != channel["id"]:
+                        problems.append(("channel", "현재 연결된 YouTube 채널이 변경되었습니다."))
+                    else:
+                        self.publisher.account.access(saved)
+                except NetworkError:
+                    problems.append(("retry", "Google 연결을 확인하고 다시 시도하세요."))
+                except (YouTubeError, KeyError, OSError, ValueError, AttributeError):
+                    problems.append(("reconnect", "Google 인증을 확인하지 못했습니다. 다시 인증하세요."))
+            if problems:
+                return {"issues": problems}
             previous = self.publisher.previous_post(path, channel["id"])
             if previous:
                 return previous.metadata, "이전 업로드 설정을 불러왔습니다.", previous
@@ -430,6 +523,16 @@ class StudioWindow(QMainWindow):
             return draft, note, None
 
         def confirm(result):
+            if isinstance(result, dict) and "issues" in result:
+                self.show_publish_issues(result["issues"])
+                return
+            if self.active != clip or self.active_directory != directory:
+                self.set_status("선택한 쇼츠가 변경되었습니다. 다시 업로드를 선택하세요.", True)
+                return
+            issues, current_channel = self.publish_issues()
+            if issues or current_channel != channel:
+                self.show_publish_issues(issues or [("channel", "연결된 채널이 변경되었습니다.")])
+                return
             metadata, note, previous = result
             dialog = PublishDialog(metadata, f"{edit.title} · {note}", channel, self, previous)
             try:

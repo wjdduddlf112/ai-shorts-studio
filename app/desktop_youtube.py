@@ -163,6 +163,10 @@ class PublishDialog(QDialog):
         self.error.setWordWrap(True)
         submit = button("설정 확인 후 업로드", primary=True)
         submit.clicked.connect(self.accept)
+        self.fix_button = button("입력 항목 확인")
+        self.fix_button.hide()
+        self.fix_button.clicked.connect(self.focus_invalid)
+        self.invalid_field = self.title
         form = QFormLayout()
         form.addRow("게시 채널", label(channel["title"], "title"))
         for key, widget in (("제목", self.title), ("설명", self.description), ("해시태그", self.tags),
@@ -176,6 +180,7 @@ class PublishDialog(QDialog):
         layout.addWidget(label(draft_note, "muted"))
         layout.addLayout(form)
         layout.addWidget(self.error)
+        layout.addWidget(self.fix_button)
         layout.addWidget(submit)
 
     def schedule_changed(self, enabled):
@@ -184,18 +189,36 @@ class PublishDialog(QDialog):
         if enabled:
             self.privacy.setCurrentIndex(self.privacy.findData("private"))
 
+    def focus_invalid(self):
+        self.invalid_field.setFocus()
+        if isinstance(self.invalid_field, QLineEdit):
+            self.invalid_field.selectAll()
+
     def accept(self):
+        self.fix_button.hide()
+        self.invalid_field = self.audience
         try:
             audience = self.audience.currentData()
             if audience is None:
                 raise ValueError("시청 대상을 선택하세요.")
             at = datetime.fromtimestamp(self.time.dateTime().toSecsSinceEpoch(), timezone.utc) if self.schedule.isChecked() else None
+            self.invalid_field = self.title
             data = Metadata(title=self.title.text(), description=self.description.toPlainText(),
                             hashtags=self.tags.text().split())
+            self.invalid_field = self.time if self.schedule.isChecked() else self.description
             post = Post(metadata=data, privacy=self.privacy.currentData(), publish_at=at, made_for_kids=audience)
             post.payload()
         except ValueError as exc:
-            self.error.setText(str(exc).splitlines()[0])
+            errors = getattr(exc, "errors", lambda: [])()
+            field = errors[0]["loc"][0] if errors and errors[0]["loc"] else ""
+            self.invalid_field = {"title": self.title, "description": self.description, "hashtags": self.tags,
+                                  "privacy": self.privacy, "publish_at": self.time}.get(field, self.invalid_field)
+            message = errors[0]["msg"] if errors else str(exc)
+            self.error.setText(message)
+            self.fix_button.setText({self.title: "제목 입력하기", self.audience: "시청 대상 선택하기",
+                                     self.description: "설명 수정하기", self.tags: "해시태그 수정하기",
+                                     self.privacy: "공개 범위 선택하기", self.time: "예약 시각 수정하기"}.get(self.invalid_field, "입력 항목 확인"))
+            self.fix_button.show()
             return
         self.result_post = post
         super().accept()

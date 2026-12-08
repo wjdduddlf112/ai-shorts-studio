@@ -305,6 +305,7 @@ def test_edited_caption_keeps_words_when_reflowing():
 
 def test_youtube_upload_button_and_local_readiness(window, settings, tmp_path, film, korean_transcript, monkeypatch):
     account = {}
+    monkeypatch.setattr(window, "show_publish_issues", lambda issues: window.set_status(" · ".join(message for _, message in issues), True))
     monkeypatch.setattr(window.publisher.vault, "read", lambda name: account if name == "account" else {})
     window.update_buttons()
     window.resize(1060, 700)
@@ -362,6 +363,8 @@ def test_youtube_dialogs_require_consent_and_audience(window):
         assert not publish.privacy.isEnabled() and publish.privacy.currentData() == "private"
         publish.accept()
         assert publish.result_post is None
+        assert publish.fix_button.text() == "시청 대상 선택하기"
+        assert publish.invalid_field is publish.audience
         publish.audience.setCurrentIndex(publish.audience.findData(False))
         publish.accept()
         assert publish.result_post.made_for_kids is False and publish.result_post.publish_at is not None
@@ -496,3 +499,63 @@ def test_title_candidate_selection_uses_saved_data(window, settings, tmp_path, f
     assert window.editor.title.text() == "새 화면 제목"
     assert window.editor.publication_title.text() == "새 게시 제목"
     assert window.task is None and (clip.job, clip.stem) in window.drafts
+
+
+def test_upload_resolution_actions_and_remote_preflight(window, settings, tmp_path, film, korean_transcript, monkeypatch):
+    from PySide6.QtWidgets import QMessageBox
+    from app.youtube_auth import YouTubeError, NetworkError
+
+    account = {}
+    monkeypatch.setattr(window.publisher.vault, "read", lambda name: account if name == "account" else {})
+    called = []
+    monkeypatch.setattr(window, "youtube_channel", lambda: called.append("channel"))
+    monkeypatch.setattr(window, "rerender", lambda: called.append("render"))
+    selected = {"name": "채널 연결하기"}
+    seen = []
+    def execute(dialog):
+        seen.append(dialog.informativeText())
+        selected["button"] = next(button for button in dialog.buttons() if button.text() == selected["name"])
+        return 0
+    monkeypatch.setattr(QMessageBox, "exec", execute)
+    monkeypatch.setattr(QMessageBox, "clickedButton", lambda dialog: selected["button"])
+    window.publish_button.click()
+    assert called == ["channel"]
+    assert "쇼츠를 먼저 선택" in seen[-1] and "채널을 연결" in seen[-1]
+
+    _, job = put_job(settings, tmp_path, film, korean_transcript)
+    window.refresh_results()
+    original = window.editor.title.text()
+    window.editor.title.setText(original + " 수정")
+    selected["name"] = "재렌더링하기"
+    window.publish_button.click()
+    assert called[-1] == "render" and "재렌더링" in seen[-1] and "채널을 연결" in seen[-1]
+    window.editor.title.setText(original)
+
+    account["channel"] = {"id": "UC-test", "title": "테스트 채널"}
+    window.update_buttons()
+    launches = []
+    monkeypatch.setattr(window, "launch", lambda work, on_result=None: launches.append((work, on_result)))
+    monkeypatch.setattr(window.publisher, "publish", lambda *args: pytest.fail("Preflight must not upload"))
+    record = {"status": "published"}
+    monkeypatch.setattr(window.publisher, "upload_record", lambda *args: record)
+    def unauthorized(*args):
+        raise YouTubeError("invalid grant")
+    monkeypatch.setattr(window.publisher.account, "access", unauthorized)
+    task = SimpleNamespace(progress=SimpleNamespace(emit=lambda *args: None))
+    window.publish_button.click()
+    assert len(launches) == 1
+    work, confirm = launches[0]
+    assert work(task)["issues"][0][0] == "history"
+    record["status"] = "uncertain"
+    assert work(task)["issues"][0][0] == "history"
+    record.clear()
+    assert work(task)["issues"][0][0] == "reconnect"
+    def offline(*args):
+        raise NetworkError("offline")
+    monkeypatch.setattr(window.publisher.account, "access", offline)
+    assert work(task)["issues"][0][0] == "retry"
+    monkeypatch.setattr(window.publisher.account, "access", lambda *args: "mock-token")
+    monkeypatch.setattr(window.publisher, "previous_post", lambda *args: None)
+    monkeypatch.setattr(window, "publishing_metadata", lambda *args: (Metadata(title="테스트"), "초안"))
+    assert work(task)[0].title == "테스트"
+    assert len(launches) == 1

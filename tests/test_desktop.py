@@ -16,6 +16,7 @@ CASES = [
     "test_watch_reuses_stability_checks_and_stops",
     "test_edited_caption_keeps_words_when_reflowing",
     "test_youtube_upload_button_and_local_readiness",
+    "test_upload_resolution_actions_and_remote_preflight",
     "test_youtube_dialogs_require_consent_and_audience",
     "test_channel_brand_presets_restore_and_preserve_distinct_styles",
     "test_stop_confirmation_and_new_work_after_cancel",
