@@ -62,3 +62,48 @@ def test_external_srt_pipeline_and_cache(settings, hardware, tmp_path, monkeypat
     srt.unlink()
     settings.whisper.srt_mode = "required"
     assert pipeline.run(source)["status"] == "failed"
+
+
+def test_manual_srt_override_and_whisper_unlink(settings, hardware, tmp_path, monkeypatch, korean_transcript):
+    from app import pipeline as module
+    from app.external_srt import sidecar_for
+    source = tmp_path / "원본.mp4"
+    source.write_bytes(b"fixture video")
+    auto = source.with_suffix(".srt")
+    auto.write_bytes(SRT.encode())
+    elsewhere = tmp_path / "subtitles"
+    elsewhere.mkdir()
+    manual = elsewhere / "교정본.SRT"
+    manual.write_bytes(SRT.replace("다음 문장", "교정한 문장").encode("cp949"))
+    assert sidecar_for(source, "prefer") == auto
+    assert sidecar_for(source, "whisper", manual) == manual
+    assert sidecar_for(source, "required", "whisper") is None
+
+    class MediaStub:
+        duration = 5
+        def data(self):
+            return {"duration": self.duration}
+    monkeypatch.setattr(module, "probe", lambda _: MediaStub())
+    monkeypatch.setattr(module, "discover", lambda transcript, *_: ([], {}))
+    settings.whisper.srt_mode = "required"
+    pipeline = Pipeline(settings, hardware)
+    calls = []
+    def transcribe(*args):
+        calls.append(args[0])
+        return korean_transcript, False
+    monkeypatch.setattr(pipeline.asr, "get", transcribe)
+    auto_result = pipeline.run(source)
+    manual_result = pipeline.run(source, srt_override=manual)
+    assert manual_result["status"] == "no_highlights"
+    assert manual_result["output"] != auto_result["output"]
+    assert manual_result["transcription"]["external_srt"] == str(manual.resolve())
+    assert (Path(manual_result["output"]) / "external.srt").read_bytes() == manual.read_bytes()
+    assert pipeline.run(source, srt_override=manual)["skipped_duplicate"]
+    assert not calls
+    forced = pipeline.run(source, srt_override="whisper")
+    assert forced["status"] == "no_highlights"
+    assert calls == [source.resolve()] and forced["transcription"]["external_srt"] is None
+    manual.unlink()
+    with pytest.raises(ValueError, match="연결된 SRT"):
+        pipeline.run(source, srt_override=manual)
+    assert auto.read_bytes() == SRT.encode()
