@@ -1,6 +1,7 @@
 import json
 import math
 import re
+import time
 from collections.abc import Callable
 from contextlib import nullcontext
 from pathlib import Path
@@ -19,7 +20,7 @@ AUDIO_BASE = "aresample=48000:async=1:first_pts=0,aformat=channel_layouts=stereo
 
 
 def fit(width: int, height: int, background: str) -> str:
-    return (f"scale={width}:{height}:force_original_aspect_ratio=decrease:force_divisible_by=2,"
+    return (f"scale={width}:{height}:flags=lanczos:force_original_aspect_ratio=decrease:force_divisible_by=2,"
             f"pad={width}:{height}:(ow-iw)/2:(oh-ih)/2:0x{background}")
 
 
@@ -46,13 +47,13 @@ def video_graph(info: Media, plan: LayoutPlan, settings: Settings) -> list[str]:
     width, height = info.display_size
     out_w, out_h = r.width, r.height
     bg = brand.canvas_color[1:]
-    graph = [f"[0:{info.video_index}]scale={width}:{height},setsar=1,fps={r.fps},setpts=PTS-STARTPTS[src]"]
+    graph = [f"[0:{info.video_index}]scale={width}:{height}:flags=lanczos,setsar=1,fps={r.fps},setpts=PTS-STARTPTS[src]"]
     if plan.mode == "face_focus" and plan.points:
         crop_w = max(2, min(width, int(height * 9 / 16)) // 2 * 2)
         crop_h = max(2, min(height, int(width * 16 / 9)) // 2 * 2)
         x = tracked_axis(plan.points, 1, width, crop_w)
         y = tracked_axis(plan.points, 2, height, crop_h)
-        graph.append(f"[src]crop={crop_w}:{crop_h}:{x}:{y}:exact=1,scale={out_w}:{out_h}[canvas]")
+        graph.append(f"[src]crop={crop_w}:{crop_h}:{x}:{y}:exact=1,scale={out_w}:{out_h}:flags=lanczos[canvas]")
     elif plan.mode == "presentation" and plan.pip and plan.slides:
         graph.append("[src]split[slides][person]")
         caption_top = out_h - (brand.margin_bottom + brand.font_size * 2.5 + 16) * out_w / 1080
@@ -68,7 +69,7 @@ def video_graph(info: Media, plan: LayoutPlan, settings: Settings) -> list[str]:
         graph.extend([
             "[bg]scale=144:256:force_original_aspect_ratio=increase:force_divisible_by=2,"
             f"crop=144:256,boxblur=8:2,eq=brightness=-0.09,scale={out_w}:{out_h}[backdrop]",
-            f"[content]scale={out_w}:{out_h}:force_original_aspect_ratio=decrease:force_divisible_by=2[foreground]",
+            f"[content]scale={out_w}:{out_h}:flags=lanczos:force_original_aspect_ratio=decrease:force_divisible_by=2[foreground]",
             "[backdrop][foreground]overlay=(W-w)/2:(H-h)/2[canvas]",
         ])
     else:
@@ -151,6 +152,7 @@ def render(source: Path, info: Media, clip: Highlight, plan: LayoutPlan,
            progress: Callable[[float], None] | None = None,
            metadata_title: str | None = None, timeline: Timeline | None = None,
            branding: BrandPlan | None = None) -> dict:
+    started = time.perf_counter()
     conf, brand = settings.render, settings.brand
     directory = directory.resolve()
     duration = clip.end - clip.start
@@ -171,7 +173,7 @@ def render(source: Path, info: Media, clip: Highlight, plan: LayoutPlan,
             end = min(2.6, duration * 0.35)
             graph.extend([f"[{main}]split[base][detail]",
                           f"[detail]crop=trunc(iw*0.92/2)*2:trunc(ih*0.92/2)*2,"
-                          f"scale={conf.width}:{conf.height}[closeup]",
+                          f"scale={conf.width}:{conf.height}:flags=lanczos[closeup]",
                           f"[base][closeup]overlay=enable='lt(t,{end:.3f})'[focused]"])
             main = "focused"
     next_input = 1
@@ -179,7 +181,7 @@ def render(source: Path, info: Media, clip: Highlight, plan: LayoutPlan,
         args.extend(["-i", str(brand.logo)])
         ratio = conf.width / 1080
         logo_width, x, y = (round(item * ratio) for item in (brand.logo_width, brand.logo_left, brand.logo_top))
-        graph.extend([f"[1:v]scale={logo_width}:-1,format=rgba[logo]",
+        graph.extend([f"[1:v]scale={logo_width}:-1:flags=lanczos,format=rgba[logo]",
                       f"[{main}][logo]overlay={x}:{y}[branded]"])
         main = "branded"
         next_input += 1
@@ -227,6 +229,13 @@ def render(source: Path, info: Media, clip: Highlight, plan: LayoutPlan,
             command(args, cwd=directory)
     result = verify(directory / (name + ".mp4"), settings, duration, bool(audio_args)) | {
         "audio_normalization": normalization,
+        "render_quality": {"crf": conf.crf, "preset": conf.preset, "foreground_scaler": "lanczos",
+                           "elapsed_seconds": round(time.perf_counter() - started, 3),
+                           "source": str(source.resolve()), "source_media": info.data(),
+                           "layout": {"mode": plan.mode, "reason": plan.reason, "points": plan.points,
+                                      "pip": plan.pip.model_dump(mode="json") if plan.pip else None,
+                                      "slides": plan.slides.model_dump(mode="json") if plan.slides else None},
+                           "video_filters": graph},
     }
     if branding:
         result["branding"] = branding.data(brand)

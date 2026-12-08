@@ -1,3 +1,4 @@
+import json
 import shutil
 from pathlib import Path
 
@@ -52,6 +53,15 @@ def test_renderer_ffprobe(tmp_path, settings, hardware, korean_transcript, synth
     assert result["fps"] == pytest.approx(30.0, abs=0.1)
     assert result["codec"] == "h264" and result["pixel_format"] == "yuv420p"
     assert result["audio_streams"][0]["codec_name"] == "aac"
+    quality = result["render_quality"]
+    assert (quality["crf"], quality["preset"]) == (settings.render.crf, settings.render.preset)
+    assert quality["foreground_scaler"] == "lanczos" and quality["elapsed_seconds"] >= 0
+    assert quality["layout"]["mode"] == mode
+    assert quality["source_media"]["file_size_bytes"] == synthetic.stat().st_size
+    assert result["file_size_bytes"] == (tmp_path / "short_01.mp4").stat().st_size
+    assert result["file_bitrate"] > 0
+    json.dumps(result, allow_nan=False)
+    assert any("flags=lanczos" in item for item in quality["video_filters"])
 
 
 def test_watch_waits_for_copy_and_skips_same_content(tmp_path, settings, hardware, korean_transcript,

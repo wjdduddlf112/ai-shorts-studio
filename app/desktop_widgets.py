@@ -11,7 +11,7 @@ from PySide6.QtWidgets import (
     QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
 )
 
-from app.config import AutoEdit, Brand, Settings
+from app.config import AutoEdit, Brand, RENDER_QUALITY, Settings
 from app.editing import Edit, title_design
 from app.title_layout import MODES
 
@@ -533,6 +533,17 @@ class SettingsDialog(QDialog):
         self.accent_color = QLineEdit(settings.brand.accent_color)
         self.review = QCheckBox("등록한 전문용어만 로컬 Ollama로 교정")
         self.review.setChecked(settings.brand.review_with_ollama)
+        self.quality = QComboBox()
+        for key, title in (("fast", "빠름 (CRF 20 / veryfast)"),
+                           ("high", "고화질 (CRF 18 / medium)"),
+                           ("maximum", "최고화질 (CRF 16 / slow)")):
+            self.quality.addItem(title, key)
+        self.original_quality = (settings.render.crf, settings.render.preset)
+        quality = next((key for key, pair in RENDER_QUALITY.items() if pair == self.original_quality), "custom")
+        if quality == "custom":
+            self.quality.addItem(f"기존 사용자 설정 (CRF {self.original_quality[0]} / {self.original_quality[1]})", "custom")
+        self.quality.setCurrentIndex(self.quality.findData(quality))
+        self.quality.setToolTip("고화질일수록 렌더링이 느리고 파일이 커질 수 있습니다. 기존 영상은 재렌더링해야 적용됩니다.")
         self.normalize = QCheckBox("렌더링 시 음량 정규화")
         self.normalize.setChecked(settings.render.normalize_audio)
         self.options = EditOptions(settings.edit)
@@ -545,6 +556,7 @@ class SettingsDialog(QDialog):
         form.addRow("기본 색", self.color_row(self.text_color))
         form.addRow("강조 색", self.color_row(self.accent_color))
         form.addRow(self.review)
+        form.addRow("출력 화질", self.quality)
         form.addRow(self.normalize)
         form.addRow(self.options)
         self.error = label("", "error")
@@ -574,13 +586,14 @@ class SettingsDialog(QDialog):
         return row
 
     def values(self) -> dict:
+        crf, preset = RENDER_QUALITY.get(self.quality.currentData(), self.original_quality)
         return {"whisper": {"model": self.model.currentText().strip(), "device": self.device.currentData()},
                 "highlights": {"ollama_model": self.ollama.text().strip()},
                 "brand": {"font_name": self.font.text().strip(), "font_size": self.size.value(),
                           "margin_bottom": self.margin.value(), "text_color": self.text_color.text().strip(),
                           "accent_color": self.accent_color.text().strip(),
                           "review_with_ollama": self.review.isChecked()},
-                "render": {"normalize_audio": self.normalize.isChecked()}, "edit": self.options.values()}
+                "render": {"normalize_audio": self.normalize.isChecked(), "crf": crf, "preset": preset}, "edit": self.options.values()}
 
     def accept(self):
         values = self.values()
