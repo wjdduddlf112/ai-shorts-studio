@@ -124,7 +124,8 @@ class StudioWindow(QMainWindow):
         self.publish_button.setMinimumSize(200, 46)
         self.publish_button.setStyleSheet("""
             QPushButton { background: #c62828; color: #ffffff; border: 1px solid #ef5350;
-                          border-radius: 8px; font-size: 15px; font-weight: 700; padding: 8px 16px; }
+                          border-radius: 8px; font-size: 15px; font-weight: 700; padding: 8px 16px;
+                          min-width: 166px; min-height: 30px; }
             QPushButton:hover { background: #e53935; }
             QPushButton:focus { border: 2px solid #ffffff; }
             QPushButton:pressed { background: #a51f1f; }
