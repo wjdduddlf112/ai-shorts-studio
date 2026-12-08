@@ -6,6 +6,7 @@ import logging
 import sys
 import time
 from pathlib import Path
+from subprocess import TimeoutExpired
 
 from PySide6.QtCore import QCoreApplication, QEvent, QSettings, QThread, QTimer, Qt, QUrl, Signal
 from PySide6.QtGui import QDesktopServices, QFont, QFontDatabase, QFontMetrics, QKeySequence, QShortcut
@@ -477,7 +478,7 @@ class StudioWindow(QMainWindow):
         try:
             edit = read_edit(clip, directory)
         except (OSError, ValueError) as exc:
-            self.show_publish_issues([("edit", f"편집 정보를 읽을 수 없습니다. {exc}")])
+            self.show_publish_issues([("render" if clip.source.is_file() else "folder", f"편집 정보를 읽을 수 없습니다. {exc}")])
             return
         path = directory / (clip.stem + ".mp4")
         settings = self.settings.model_copy(deep=True)
@@ -489,7 +490,7 @@ class StudioWindow(QMainWindow):
             problems = []
             try:
                 probe(path)
-            except (OSError, ValueError, RuntimeError):
+            except (OSError, ValueError, RuntimeError, TimeoutExpired):
                 problems.append(("render" if clip.source.is_file() else "folder", "MP4 영상 정보를 확인할 수 없습니다."))
             if not problems:
                 try:
