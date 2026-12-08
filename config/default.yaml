@@ -40,6 +40,7 @@ render:
   preset: medium
   threads: 0
   normalize_audio: true
+  burn_captions: true
   integrated_lufs: -16
   true_peak_dbtp: -1.5
 watch:
