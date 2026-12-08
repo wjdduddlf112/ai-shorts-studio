@@ -230,29 +230,45 @@ def result_for(units: list[Unit], option: Option, pick: Selection | None) -> Hig
 
 
 def model_review(ollama: Ollama, model: str, units: list[Unit], start: int, end: int,
-                 options: list[Option], limits: Highlights, outline: list[dict] | None = None) -> list[Highlight]:
-    offered = {option.id: option for option in shortlist(options)}
+                 options: list[Option], limits: Highlights, outline: list[dict] | None = None,
+                 *, semantic: bool = True) -> list[Highlight]:
+    hints = shortlist(options)
+    offered = {option.id: option for option in (options if semantic else hints)}
     evidence = {i: units[i].text for i in range(start, end)}
     choices = [{"id": opt.id, "secs": round(opt.end - opt.start), "units": [opt.first, opt.last]}
-               for opt in offered.values()]
-    prompt = f"""Select 0 to {limits.max_clips} independent Korean shorts using ONLY the supplied candidate ids.
-Prefer {limits.preferred_min:g} to {limits.preferred_max:g} seconds whenever the context stays coherent.
-Choose clips that begin with an intelligible point, deliver a concrete explanation, and reach a conclusion.
-Use the full-video outline and neighboring lines to understand the topic and identify missing context.
-They are context only. The clip must contain its own setup, evidence and payoff.
-Reject greetings, missing setup, unresolved pronouns that require a previous clip, and repeated explanations.
-For screen instructions, use only context within the audible candidate; do not assume what a control does.
-Return an empty list if no candidate meets these requirements. Do not fill a quota.
-For each pick give 7 integer scores from 0 to 10 in this order:
-hook in first 3 seconds, standalone, logical conclusion, informative, audience interest,
-preserves context, concise. Include title_unit and 1 to 3 summary_units as integer indexes
-inside that candidate. The transcript lines are indexed. Keep the speaker's meaning.
+               for opt in hints]
+    # Compactly encode every permitted start/end pair. The shortlist is only a hint,
+    # not a gate that prevents the AI from discovering a stronger valid excerpt.
+    allowed = {}
+    if semantic:
+        for opt in options:
+            allowed.setdefault(opt.first, []).append(opt.last)
+    prompt = f"""Select 0 to {limits.max_clips} Korean educational shorts from the indexed transcript.
+{"Discover the strongest excerpts yourself. Any first-last pair in allowed_ends is valid; rule_hints are optional suggestions, not the only choices." if semantic else "Choose only candidate IDs listed in rule_hints."}
+Use each excerpt's actual words. Prioritize a surprising but supported fact, original insight,
+well-reasoned counterargument, meaningful comparison, concrete example, or useful explanation.
+For sports, favor tactical or statistical reasoning rather than a generic player mention.
+For history, favor cause and consequence; for science, mechanisms; for film, interpretation
+supported by the speaker's explanation; for common beliefs, the claim and the counterargument.
+A keyword, question or catchy phrase alone is NOT enough. Prefer a compact setup, explanation,
+and satisfying payoff over an excerpt that merely has an interesting opening.
+Prefer {limits.preferred_min:g} to {limits.preferred_max:g} seconds, but keep needed context.
+Use neighboring lines and video outline only to understand meaning, never as missing evidence.
+Reject introductions, greetings, unsupported sensationalism, unresolved references and repetition.
+Keep the speaker's qualifications and intended meaning. Return no picks if nothing qualifies.
+Score each pick from 0 to 10 in this order: hook in first 3 seconds, standalone, completeness,
+information/insight, genuine audience interest, context preserved, concise.
+Select title_unit and 1 to 3 summary_units inside the selected excerpt.
+An id is first-last, using integer transcript indexes. Never invent timestamps or transcript text.
 Output example: {{"picks":[{{"id":"0-2","scores":[7,8,8,7,7,9,8],"title_unit":0,"summary_units":[0,2]}}]}}
 """
     neighbors = {i: take_words(units[i].text, 95) for i in [*range(max(0, start - 2), start),
                                                           *range(end, min(len(units), end + 2))]}
-    prompt += json.dumps({"candidates": choices, "transcript": evidence, "neighboring_lines": neighbors,
-                          "video_outline": outline or []}, ensure_ascii=False)
+    payload = {"rule_hints": choices, "transcript": evidence, "neighboring_lines": neighbors,
+               "video_outline": outline or []}
+    if semantic:
+        payload["allowed_ends"] = allowed
+    prompt += json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
     response = Review.model_validate(ollama.select(model, prompt, Review.model_json_schema()))
     results = []
     for pick in response.picks:
@@ -314,6 +330,7 @@ def discover(transcript: Transcript, settings: Settings, hardware: Hardware) -> 
     collected = []
     used_ai = False
     reviewed_windows, rule_windows = 0, 0
+    semantic_windows, shortlist_retries, consecutive_failures = 0, 0, 0
     units = speech_units(transcript)
     outline = transcript_outline(units) if active else []
     for start, end in windows(units, conf.max_seconds):
@@ -324,20 +341,42 @@ def discover(transcript: Transcript, settings: Settings, hardware: Hardware) -> 
         if active:
             try:
                 collected.extend(model_review(ollama, model, units, start, end, options, conf, outline))
+                semantic_windows += 1
                 reviewed_windows += 1
                 used_ai = True
+                consecutive_failures = 0
                 continue
             except (OllamaError, ValidationError) as exc:
-                LOGGER.warning("Local highlight review failed. Trying rules: %s", exc)
-                problems.append(str(exc))
-                active = False
+                LOGGER.warning("Local highlight review failed for units %s-%s: %s", start, end, exc)
+                problems.append(f"{start}-{end - 1}: {exc}")
+                # Structured-output failures can be repaired with a simpler fixed shortlist.
+                # A network/timeout error instead falls back for this window, avoiding a second long wait.
+                malformed = isinstance(exc, ValidationError) or "invalid structured" in str(exc) or "no valid candidate" in str(exc)
+                if malformed:
+                    check()
+                    shortlist_retries += 1
+                    try:
+                        collected.extend(model_review(ollama, model, units, start, end, options, conf, outline,
+                                                      semantic=False))
+                        reviewed_windows += 1
+                        used_ai = True
+                        consecutive_failures = 0
+                        continue
+                    except (OllamaError, ValidationError) as retry_exc:
+                        problems.append(f"{start}-{end - 1} retry: {retry_exc}")
+                consecutive_failures += 1
+                # One malformed response must not disable review of the rest of a long video.
+                if consecutive_failures >= 3:
+                    active = False
+                    problems.append("Three consecutive AI window failures; remaining windows use rules.")
         if conf.mode == "auto" and not problems:
             problems.append(f"Local model unavailable: {model}")
         rule_windows += 1
         collected.extend(result_for(units, option, None) for option in shortlist(options))
     return rank(collected, conf, units), {"model": model if used_ai else None, "fallback_reasons": problems,
                                     "mode": conf.mode, "local_review_ran": used_ai,
-                                    "reviewed_windows": reviewed_windows, "rule_windows": rule_windows}
+                                    "reviewed_windows": reviewed_windows, "rule_windows": rule_windows,
+                                    "semantic_windows": semantic_windows, "shortlist_retries": shortlist_retries}
 
 
 def transcript_outline(units: list[Unit]) -> list[dict]:
