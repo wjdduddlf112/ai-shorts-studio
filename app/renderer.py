@@ -4,7 +4,6 @@ import re
 import time
 from collections.abc import Callable
 from contextlib import nullcontext
-from dataclasses import asdict
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -233,7 +232,10 @@ def render(source: Path, info: Media, clip: Highlight, plan: LayoutPlan,
         "render_quality": {"crf": conf.crf, "preset": conf.preset, "foreground_scaler": "lanczos",
                            "elapsed_seconds": round(time.perf_counter() - started, 3),
                            "source": str(source.resolve()), "source_media": info.data(),
-                           "layout": asdict(plan), "video_filters": graph},
+                           "layout": {"mode": plan.mode, "reason": plan.reason, "points": plan.points,
+                                      "pip": plan.pip.model_dump(mode="json") if plan.pip else None,
+                                      "slides": plan.slides.model_dump(mode="json") if plan.slides else None},
+                           "video_filters": graph},
     }
     if branding:
         result["branding"] = branding.data(brand)

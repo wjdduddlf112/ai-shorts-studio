@@ -1,3 +1,4 @@
+import json
 import shutil
 from pathlib import Path
 
@@ -59,6 +60,7 @@ def test_renderer_ffprobe(tmp_path, settings, hardware, korean_transcript, synth
     assert quality["source_media"]["file_size_bytes"] == synthetic.stat().st_size
     assert result["file_size_bytes"] == (tmp_path / "short_01.mp4").stat().st_size
     assert result["file_bitrate"] > 0
+    json.dumps(result, allow_nan=False)
     assert any("flags=lanczos" in item for item in quality["video_filters"])
 
 
