@@ -718,6 +718,42 @@ def test_clip_upload_state_and_studio_shortcut(window, settings, tmp_path, film,
     assert window.record_label({"status": "published"}) == "업로드 완료 · 공개 범위 확인 필요"
 
 
+def test_srt_links_restored_after_restart(window, tmp_path, monkeypatch):
+    from app.srt_preferences import KEY
+    a = tmp_path / "영상.mp4"
+    b = tmp_path / "다른 영상.mp4"
+    srt = tmp_path / "교정본.srt"
+    for path in (a, b, srt):
+        path.write_bytes(b"fixture")
+    window.enqueue([a, b])
+    assert window.set_srt_link(a, srt)
+    assert window.set_srt_link(b, "whisper")
+    store = QSettings(window.store.fileName(), QSettings.Format.IniFormat)
+    restored = desktop.StudioWindow(window.settings, store)
+    try:
+        restored.enqueue([a, b])
+        assert restored.srt_links == {a: srt, b: "whisper"}
+        assert "수동 SRT" in restored.queue[a].text()
+        assert "Whisper 사용" in restored.queue[b].text()
+        srt.unlink()
+        restored.mark_item(a, "대기")
+        assert "SRT 연결 오류" in restored.queue[a].text()
+        a.write_bytes(b"replacement video file")
+        restored.mark_item(a, "대기")
+        assert "SRT 연결 재확인 필요" in restored.queue[a].text()
+        monkeypatch.setattr(restored, "pending", lambda: [a])
+        monkeypatch.setattr(restored, "launch", lambda *_: pytest.fail("Stale link must block processing"))
+        restored.start_queue()
+        assert "다시 확인" in restored.status.text()
+        assert restored.set_srt_link(a, None)
+        assert restored.set_srt_link(b, None)
+        store.sync()
+        assert json.loads(store.value(KEY)) == {}
+    finally:
+        restored.close()
+        restored.deleteLater()
+
+
 def test_in_app_update_check_and_confirmed_download(window, tmp_path, monkeypatch):
     from PySide6.QtWidgets import QFileDialog, QMessageBox
     from app.updater import Release
