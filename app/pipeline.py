@@ -12,6 +12,7 @@ from tempfile import TemporaryDirectory
 from uuid import uuid4
 
 from app.branding import plan_brand
+from app.cancel import Cancelled, check, commit
 from app.config import Settings
 from app.hardware import Hardware, ollama_profile
 from app.highlight import discover
@@ -28,7 +29,7 @@ from app.validation import (
 )
 
 LOGGER = logging.getLogger(__name__)
-PIPELINE_VERSION = 7
+PIPELINE_VERSION = 8
 Progress = Callable[[int, str], None]
 
 
@@ -55,6 +56,7 @@ class Pipeline:
             path.mkdir(parents=True, exist_ok=True)
 
     def _update(self, value: int, stage: str) -> None:
+        check()
         if self.progress:
             self.progress(value, stage)
 
@@ -84,6 +86,15 @@ class Pipeline:
             return False
 
     def run(self, source: Path, force: bool = False) -> dict:
+        try:
+            return self._run(source, force)
+        except Cancelled:
+            report = {"source": str(source), "status": "cancelled", "error": None, "clips": [],
+                      "finished_at_utc": utc_now()}
+            json_write(self.settings.paths.logs / "jobs" / f"cancelled-{uuid4().hex}.json", report)
+            return report
+
+    def _run(self, source: Path, force: bool) -> dict:
         self._update(2, "inspect")
         source = source.resolve(strict=True)
         if not source.is_file() or source.suffix.lower() not in VIDEO_SUFFIXES:
@@ -107,8 +118,8 @@ class Pipeline:
             raise JobBusy(f"Another process is already working on {source.name}") from exc
         try:
             report = self._locked(source, digest, snapshot, revision, registry, force)
-            if report["status"] != "failed":
-                self._update(100, "done")
+            if report["status"] in ("completed", "no_highlights") and self.progress:
+                self.progress(100, "done")
             return report
         finally:
             lock.__exit__(None, None, None)
@@ -151,8 +162,12 @@ class Pipeline:
                 report["elapsed_seconds"] = round(time.perf_counter() - clock, 3)
                 report["finished_at_utc"] = utc_now()
                 json_write(generated / "report.json", report)
-                os.replace(generated, target)
+                with commit():
+                    os.replace(generated, target)
             json_write(registry, {"directory": target.name})
+        except Cancelled:
+            report.update(status="cancelled", error=None, clips=[], output=None, finished_at_utc=utc_now(),
+                          elapsed_seconds=round(time.perf_counter() - clock, 3))
         except Exception as exc:
             report["status"] = "failed"
             report["elapsed_seconds"] = round(time.perf_counter() - clock, 3)

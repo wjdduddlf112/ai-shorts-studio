@@ -1,11 +1,15 @@
 import json
 import subprocess
+import time
 from collections.abc import Callable
 from dataclasses import asdict, dataclass, replace
 from fractions import Fraction
 from pathlib import Path
+from queue import Empty, Queue
 from tempfile import TemporaryFile
+from threading import Thread
 
+from app.cancel import check, current
 from app.validation import number
 
 NO_CONSOLE = getattr(subprocess, "CREATE_NO_WINDOW", 0)
@@ -17,41 +21,121 @@ class MediaError(RuntimeError):
 
 def command(args: list[str], cwd: Path | None = None, timeout: float | None = None, *,
             stderr: bool = False) -> str:
+    result = run_process(args, cwd=cwd, timeout=timeout, encoding="utf-8", errors="replace")
+    return media_output(args[0], result.returncode, result.stdout, result.stderr, stderr)
+
+
+def run_process(args, cwd=None, timeout=None, **options):
     try:
-        result = subprocess.run(args, cwd=cwd, capture_output=True, encoding="utf-8",
-                                errors="replace", timeout=timeout, check=False, creationflags=NO_CONSOLE)
+        check()
+        options = {"cwd": cwd, "creationflags": NO_CONSOLE, **options}
+        if not current.get():
+            return subprocess.run(args, capture_output=True, timeout=timeout, **options)
+        with subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, **options) as child:
+            deadline = time.monotonic() + timeout if timeout is not None else None
+            try:
+                while True:
+                    check()
+                    allowance = min(0.15, deadline - time.monotonic()) if deadline is not None else 0.15
+                    if allowance <= 0:
+                        raise subprocess.TimeoutExpired(args, timeout)
+                    try:
+                        stdout, errors = child.communicate(timeout=allowance)
+                        break
+                    except subprocess.TimeoutExpired:
+                        continue
+            except BaseException:
+                stop_process(child)
+                raise
+            check()
+            return subprocess.CompletedProcess(args, child.returncode, stdout, errors)
     except FileNotFoundError as exc:
         raise MediaError(f"{args[0]} is missing from PATH") from exc
-    if result.returncode:
-        raise MediaError(f"{args[0]} exited {result.returncode}: {result.stderr.strip()[-3500:]}")
-    return result.stderr if stderr else result.stdout
+
+
+def media_output(program, code, stdout, stderr, want_errors):
+    if code:
+        raise MediaError(f"{program} exited {code}: {stderr.strip()[-3500:]}")
+    return stderr if want_errors else stdout
+
+
+def stop_process(child):
+    if child.poll() is not None:
+        return
+    child.terminate()
+    try:
+        child.wait(timeout=1.5)
+    except subprocess.TimeoutExpired:
+        child.kill()
+        child.wait()
 
 
 def encode_with_progress(args: list[str], directory: Path, duration: float,
                          update: Callable[[float], None]) -> None:
     args = [args[0], "-progress", "pipe:1", "-nostats", *args[1:]]
+    stream_command(args, directory, duration, update)
+
+
+def stream_command(args: list[str], directory: Path, duration: float,
+                   update: Callable[[float], None]) -> None:
+    check()
+    interactive = current.get() is not None and Path(args[0]).stem.lower() == "ffmpeg"
+    if interactive:
+        args = [item for item in args if item != "-nostdin"]
     with TemporaryFile() as errors:
         try:
-            child = subprocess.Popen(args, cwd=directory, stdout=subprocess.PIPE, stderr=errors,
+            child = subprocess.Popen(args, cwd=directory, stdin=subprocess.PIPE if interactive else subprocess.DEVNULL,
+                                     stdout=subprocess.PIPE, stderr=errors,
                                      encoding="utf-8", errors="replace", creationflags=NO_CONSOLE)
         except FileNotFoundError as exc:
             raise MediaError(f"{args[0]} is missing from PATH") from exc
+        lines = Queue()
+
+        def read_lines():
+            try:
+                for line in child.stdout:
+                    lines.put(line)
+            finally:
+                lines.put(None)
+
+        reader = Thread(target=read_lines, daemon=True)
+        reader.start()
         with child:
             reported = 0
             try:
-                for line in child.stdout:
+                while True:
+                    check()
+                    try:
+                        line = lines.get(timeout=0.15)
+                    except Empty:
+                        continue
+                    if line is None:
+                        break
                     key, _, value = line.strip().partition("=")
                     if key == "out_time_us":
                         step = min(99, int(max(0, number(value)) / duration / 10000))
                         if step > reported:
                             reported = step
                             update(step / 100)
+                while child.poll() is None:
+                    check()
+                    time.sleep(0.05)
             except BaseException:
-                child.kill()
+                if interactive and child.poll() is None:
+                    try:
+                        child.stdin.write("q\n")
+                        child.stdin.flush()
+                        child.wait(timeout=1.0)
+                    except (OSError, subprocess.TimeoutExpired):
+                        pass
+                stop_process(child)
                 raise
+            finally:
+                reader.join()
+        check()
         if child.returncode:
             errors.seek(max(0, errors.seek(0, 2) - 3500))
-            raise MediaError(f"{args[0]} exited {child.returncode}: {errors.read().decode('utf-8', 'replace')}")
+            media_output(args[0], child.returncode, "", errors.read().decode("utf-8", "replace"), False)
 
 
 def fps_of(value: str) -> float:

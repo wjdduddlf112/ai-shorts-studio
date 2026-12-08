@@ -1,7 +1,11 @@
 import json
+import socket
+from http.client import HTTPConnection, HTTPException
 from urllib.error import URLError
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
+
+from app.cancel import check, current
 
 
 class OllamaError(RuntimeError):
@@ -25,10 +29,34 @@ class Ollama:
         data = json.dumps(payload, ensure_ascii=False).encode("utf-8") if payload is not None else None
         request = Request(self.url + route, data=data, headers={"Content-Type": "application/json"})
         try:
+            signal = current.get()
+            if signal:
+                return self._interruptible(signal, route, data, timeout or self.timeout)
             with self.opener.open(request, timeout=timeout or self.timeout) as response:
                 return json.load(response)
-        except (URLError, OSError, ValueError) as exc:
+        except (URLError, OSError, ValueError, HTTPException) as exc:
+            check()
             raise OllamaError(f"{route}: {exc}") from exc
+
+    def _interruptible(self, signal, route, data, timeout):
+        url = urlsplit(self.url)
+        connection = HTTPConnection(url.hostname, url.port, timeout=min(2, timeout))
+        try:
+            signal.check()
+            connection.connect()
+            client = connection.sock
+            client.settimeout(timeout)
+            with signal.interrupt(lambda: client.shutdown(socket.SHUT_RDWR)):
+                connection.request("POST" if data is not None else "GET", route, body=data,
+                                   headers={"Content-Type": "application/json"})
+                with connection.getresponse() as response:
+                    if response.status != 200:
+                        raise OllamaError(f"{route}: HTTP {response.status}")
+                    result = json.load(response)
+                signal.check()
+                return result
+        finally:
+            connection.close()
 
     def installed(self) -> list[str] | None:
         try:

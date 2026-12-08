@@ -6,6 +6,7 @@ from dataclasses import dataclass
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
+from app.cancel import check
 from app.config import Highlights, Settings
 from app.hardware import Hardware, ollama_profile
 from app.local_llm import Ollama, OllamaError
@@ -221,7 +222,7 @@ def result_for(units: list[Unit], option: Option, pick: Selection | None) -> Hig
         summary_ids = sorted({title_index, option.last})
         scores, score = {}, option.score
         reason = "규칙 기반으로 발화 경계, 길이, 도입부 및 발화 밀도를 평가했습니다."
-    return Highlight(start=option.start, end=option.end, title=take_words(units[title_index].text, 39),
+    return Highlight(start=option.start, end=option.end, title=" ".join(units[title_index].text.split()),
                      summary=" ".join(take_words(units[index].text, 95) for index in summary_ids),
                      reason=reason, score=round(score, 2), scores=scores,
                      hashtags=[f"#{word}" for word in keywords(" ".join(unit.text for unit in excerpt))],
@@ -316,6 +317,7 @@ def discover(transcript: Transcript, settings: Settings, hardware: Hardware) -> 
     units = speech_units(transcript)
     outline = transcript_outline(units) if active else []
     for start, end in windows(units, conf.max_seconds):
+        check()
         options = options_for(units, start, end, conf)
         if not options:
             continue

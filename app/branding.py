@@ -65,7 +65,7 @@ class BrandPlan:
     def data(self, brand: Brand) -> dict:
         return {"intro_seconds": self.offset, "body_seconds": self.body,
                 "outro_seconds": self.outro.frames / self.fps if self.outro else 0,
-                "duration": self.duration, "top_title": brand.show_title,
+                "duration": self.duration, "top_title": brand.title_display != "off", "title_mode": brand.title_display,
                 "music": bool(brand.audio.music), "ducking": brand.audio.ducking,
                 "effects": [{"kind": event.kind, "time": round(event.time, 3),
                              "custom": event.kind in brand.audio.effects} for event in self.effects]}

@@ -8,14 +8,16 @@ import time
 from pathlib import Path
 
 from PySide6.QtCore import QCoreApplication, QEvent, QSettings, QThread, QTimer, Qt, QUrl, Signal
-from PySide6.QtGui import QDesktopServices, QFont, QFontDatabase, QFontMetrics
+from PySide6.QtGui import QDesktopServices, QFont, QFontDatabase, QFontMetrics, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QApplication, QComboBox, QFileDialog, QFrame, QHBoxLayout, QListWidget, QListWidgetItem, QMainWindow,
-    QMessageBox, QProgressBar, QSplitter, QVBoxLayout, QWidget,
+    QMessageBox, QProgressBar, QSplitter, QStackedWidget, QVBoxLayout, QWidget,
 )
 
+from app.cancel import Cancellation, Cancelled, check
 from app.config import ROOT, Settings, load_settings
 from app.desktop_brand import BrandDialog, BrandPresets
+from app.desktop_title import TitlePreview
 from app.desktop_widgets import LAYOUTS, STYLE, Editor, Preview, SettingsDialog, apply_preferences, button, divider, label
 from app.desktop_youtube import PRIVACY, ChannelDialog, DownloadDialog, PublishDialog
 from app.editing import Clip, jobs_in, read_edit, render_edit, source_captions
@@ -30,7 +32,7 @@ LOGGER = logging.getLogger(__name__)
 STAGES = {"inspect": "영상 확인", "transcribe": "AI 음성 분석", "review": "자막 검토", "highlight": "하이라이트 선정",
           "layout": "화면 구성", "render": "영상 렌더링", "done": "완료", "download": "YouTube 다운로드",
           "download_merge": "영상·음성 합치는 중", "upload": "YouTube 업로드", "metadata": "게시 정보 작성"}
-RESULTS = {"completed": "완료", "no_highlights": "추천 구간 없음", "failed": "오류"}
+RESULTS = {"completed": "완료", "no_highlights": "추천 구간 없음", "failed": "오류", "cancelled": "사용자 중단"}
 
 
 class Task(QThread):
@@ -45,14 +47,20 @@ class Task(QThread):
         self.operation = operation
         self.result = None
         self.ok = False
+        self.cancellation = Cancellation()
 
     def run(self):
         try:
-            self.result = self.operation(self)
+            with self.cancellation.scope():
+                check()
+                self.result = self.operation(self)
             self.ok = True
+        except Cancelled:
+            pass
         except Exception as exc:
-            LOGGER.exception("Desktop task failed")
-            self.failed.emit(str(exc))
+            if not self.cancellation.requested:
+                LOGGER.exception("Desktop task failed")
+                self.failed.emit(str(exc))
 
 
 def build_pipeline(settings: Settings, progress) -> Pipeline:
@@ -100,6 +108,8 @@ class StudioWindow(QMainWindow):
         self.baseline: dict | None = None
         self.current_source: Path | None = None
         self.latest_result: str | None = None
+        self.exit_after_stop = False
+        self.confirming_stop = False
         self.setAcceptDrops(True)
         self.setWindowTitle("AI Shorts Studio")
         self.resize(1420, 880)
@@ -129,9 +139,16 @@ class StudioWindow(QMainWindow):
             view.setWordWrap(True)
             view.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.preview = Preview()
+        self.title_preview = TitlePreview()
+        self.title_preview_button = button("타이틀 미리보기")
+        self.title_preview_button.setCheckable(True)
+        self.previews = QStackedWidget()
+        self.previews.addWidget(self.preview)
+        self.previews.addWidget(self.title_preview)
         self.selection_method = label("", "muted")
         self.selection_method.setWordWrap(True)
         self.editor = Editor()
+        self.update_title_brand()
         self.editor.setEnabled(False)
         self.status = label("영상 또는 폴더를 추가해 시작하세요.", "muted")
         self.status.setWordWrap(True)
@@ -140,6 +157,8 @@ class StudioWindow(QMainWindow):
         self.progress.setRange(0, 100)
         self.progress.setValue(0)
         self.progress.setFixedWidth(230)
+        self.stop_button = button("작업 중단")
+        self.stop_button.setEnabled(False)
         self.timer = QTimer(self)
 
         self.build()
@@ -156,9 +175,14 @@ class StudioWindow(QMainWindow):
         self.results.currentIndexChanged.connect(self.load_clips)
         self.clips.currentRowChanged.connect(self.load_clip)
         self.editor.changed.connect(self.save_draft)
+        self.editor.changed.connect(self.refresh_title_preview)
+        self.title_preview_button.toggled.connect(self.toggle_title_preview)
         self.editor.render_requested.connect(self.rerender)
         self.editor.load_captions_requested.connect(self.load_captions)
         self.timer.timeout.connect(self.poll_watch)
+        self.stop_button.clicked.connect(self.request_stop)
+        self.quit_shortcut = QShortcut(QKeySequence("Ctrl+Q"), self)
+        self.quit_shortcut.activated.connect(self.close)
         self.refresh_results()
 
     def build(self):
@@ -203,7 +227,8 @@ class StudioWindow(QMainWindow):
         left_layout.addWidget(self.publish_button)
         center, center_layout = panel("미리보기")
         center_layout.addWidget(self.selection_method)
-        center_layout.addWidget(self.preview, 1)
+        center_layout.addWidget(self.title_preview_button)
+        center_layout.addWidget(self.previews, 1)
         right, right_layout = panel("쇼츠 편집")
         right.setMinimumWidth(335)
         right_layout.addWidget(self.editor, 1)
@@ -221,6 +246,7 @@ class StudioWindow(QMainWindow):
         foot.setContentsMargins(13, 9, 13, 9)
         foot.addWidget(self.status, 1)
         foot.addWidget(self.progress)
+        foot.addWidget(self.stop_button)
         area.addWidget(footer)
         outer.addWidget(body, 1)
         self.setCentralWidget(root)
@@ -317,7 +343,7 @@ class StudioWindow(QMainWindow):
             if not channel:
                 self.set_status("YouTube 채널 메뉴에서 먼저 채널을 연결하세요.", True)
                 return
-            edit = read_edit(clip, directory, self.settings.brand.show_title)
+            edit = read_edit(clip, directory)
         except (OSError, ValueError) as exc:
             self.set_status(str(exc), True)
             return
@@ -331,7 +357,9 @@ class StudioWindow(QMainWindow):
             previous = self.publisher.previous_post(path, channel["id"])
             if previous:
                 return previous.metadata, "이전 업로드 설정을 불러왔습니다.", previous
-            draft, note = self.publishing_metadata(path, edit.title, clip.highlight.summary, settings)
+            draft, note = self.publishing_metadata(path, clip.highlight.title, clip.highlight.summary, settings)
+            if edit.publication_title:
+                draft = draft.model_copy(update={"title": edit.publication_title})
             return draft, note, None
 
         def confirm(result):
@@ -362,7 +390,8 @@ class StudioWindow(QMainWindow):
         return f"{status} · https://youtu.be/{receipt['video_id']}"
 
     def auto_post(self, task, report, settings, posting):
-        if posting.get("enabled") is not True or report["status"] != "completed" or report.get("skipped_duplicate"):
+        if (task.cancellation.requested or posting.get("enabled") is not True
+                or report["status"] != "completed" or report.get("skipped_duplicate")):
             return
         channel = posting.get("channel_id")
         if not channel or not isinstance(posting.get("made_for_kids"), bool):
@@ -371,6 +400,7 @@ class StudioWindow(QMainWindow):
         try:
             directory = Path(report["output"])
             for clip in report["clips"]:
+                check()
                 path = directory / next(name for name in clip["files"] if name.endswith(".mp4"))
                 task.progress.emit(5, "metadata")
                 previous = self.publisher.previous_post(path, channel)
@@ -395,8 +425,12 @@ class StudioWindow(QMainWindow):
                 candidates = videos_in(path) if path.is_dir() else [path]
                 for candidate in candidates:
                     candidate = candidate.resolve(strict=True)
-                    if (candidate in self.queue or not candidate.is_file()
-                            or candidate.suffix.lower() not in VIDEO_SUFFIXES):
+                    if not candidate.is_file() or candidate.suffix.lower() not in VIDEO_SUFFIXES:
+                        continue
+                    if candidate in self.queue:
+                        if self.queue[candidate].data(Qt.ItemDataRole.UserRole) == RESULTS["cancelled"]:
+                            self.mark_item(candidate, "대기")
+                            count += 1
                         continue
                     item = QListWidgetItem()
                     item.setToolTip(str(candidate))
@@ -433,6 +467,7 @@ class StudioWindow(QMainWindow):
 
     def update_buttons(self):
         idle = self.task is None
+        self.stop_button.setEnabled(not idle and not self.task.cancellation.requested and not self.confirming_stop)
         self.start_button.setEnabled(idle and not self.watch_button.isChecked() and bool(self.pending()))
         self.settings_button.setEnabled(idle and not self.watch_button.isChecked())
         self.brand_button.setEnabled(idle and not self.watch_button.isChecked())
@@ -451,13 +486,15 @@ class StudioWindow(QMainWindow):
         task.source.connect(self.source_started, queued)
         task.reported.connect(self.report_received, queued)
         task.failed.connect(self.task_error, queued)
-        task.notice.connect(self.set_status, queued)
+        task.notice.connect(lambda text, error: self.set_status(text, error) if not task.cancellation.requested else None, queued)
         task.finished.connect(lambda: self.task_finished(task, on_result), queued)
         task.finished.connect(task.deleteLater)
         self.update_buttons()
         task.start()
 
     def task_error(self, message: str):
+        if self.task and self.task.cancellation.requested:
+            return
         if self.watch_button.isChecked():
             self.watch_button.setChecked(False)
         self.set_status(message, True)
@@ -474,6 +511,7 @@ class StudioWindow(QMainWindow):
         def work(task):
             pipeline = build_pipeline(settings, task.progress.emit)
             for path in paths:
+                check()
                 self.process_source(task, pipeline, path, settings, posting)
 
         self.launch(work)
@@ -499,7 +537,7 @@ class StudioWindow(QMainWindow):
         self.update_buttons()
 
     def poll_watch(self):
-        if self.task or not self.watch_button.isChecked():
+        if self.task or self.confirming_stop or self.exit_after_stop or not self.watch_button.isChecked():
             return
         settings = self.settings.model_copy(deep=True)
         posting = self.posting.copy()
@@ -528,9 +566,12 @@ class StudioWindow(QMainWindow):
         self.current_source = path
         self.progress.setValue(0)
         self.mark_item(path, "처리 중")
-        self.set_status(f"{path.name} · 영상 확인")
+        if not (self.task and self.task.cancellation.requested):
+            self.set_status(f"{path.name} · 영상 확인")
 
     def update_progress(self, value: int, stage: str):
+        if self.task and self.task.cancellation.requested:
+            return
         self.progress.setValue(value if stage in ("upload", "metadata") else max(self.progress.value(), value))
         name = f"{self.current_source.name} · " if self.current_source else ""
         self.set_status(name + STAGES.get(stage, stage))
@@ -539,25 +580,73 @@ class StudioWindow(QMainWindow):
         status = report["status"]
         title = RESULTS.get(status, status)
         self.mark_item(path, title)
+        stopping = self.task and self.task.cancellation.requested
         if status == "completed":
             self.latest_result = report["output"]
+            if stopping:
+                return
             count = len(report["clips"])
             self.set_status(f"{path.name} · 쇼츠 {count}개 완료")
         elif status == "failed":
-            self.set_status(f"{path.name} · {report.get('error', title)}", True)
+            if not stopping:
+                self.set_status(f"{path.name} · {report.get('error', title)}", True)
         else:
+            if stopping:
+                return
             detail = self.review_label(report.get("highlights", {}))
             self.set_status(" · ".join(item for item in (path.name, title, detail) if item))
 
     def task_finished(self, task, on_result):
         self.task = None
+        if task.cancellation.requested and self.current_source in self.queue:
+            item = self.queue[self.current_source]
+            if item.data(Qt.ItemDataRole.UserRole) == "처리 중":
+                self.mark_item(self.current_source, RESULTS["cancelled"])
         self.current_source = None
         if self.latest_result:
             self.refresh_results(self.latest_result if not self.drafts else None)
             self.latest_result = None
         self.update_buttons()
-        if on_result and task.ok:
+        if self.exit_after_stop:
+            self.exit_after_stop = False
+            QTimer.singleShot(0, self.close)
+        elif task.cancellation.requested:
+            self.progress.setValue(0)
+            self.set_status("사용자 중단")
+        elif on_result and task.ok:
             on_result(task.result)
+
+    def confirm_stop(self, exiting: bool):
+        self.confirming_stop = True
+        self.update_buttons()
+        dialog = QMessageBox(self)
+        dialog.setIcon(QMessageBox.Icon.Question)
+        message = ("현재 진행 중인 작업이 중단됩니다. 프로그램을 종료하시겠습니까?" if exiting else
+                   "현재 진행 중인 작업이 중단됩니다. 작업을 중단하시겠습니까?")
+        dialog.setWindowTitle("프로그램 종료" if exiting else "작업 중단")
+        dialog.setText(message)
+        yes = dialog.addButton("종료" if exiting else "작업 중단", QMessageBox.ButtonRole.AcceptRole)
+        no = dialog.addButton("취소" if exiting else "계속 진행", QMessageBox.ButtonRole.RejectRole)
+        dialog.setDefaultButton(no)
+        dialog.setEscapeButton(no)
+        try:
+            dialog.exec()
+            return dialog.clickedButton() is yes
+        finally:
+            dialog.deleteLater()
+            self.confirming_stop = False
+            self.update_buttons()
+
+    def request_stop(self):
+        task = self.task
+        if task and not self.confirming_stop and not task.cancellation.requested and self.confirm_stop(False):
+            if self.task is task:
+                self.stop_task(task)
+
+    def stop_task(self, task):
+        task.cancellation.request()
+        self.set_status("작업 중단 중...")
+        self.update_buttons()
 
     def refresh_results(self, preferred: str | None = None, stem: str | None = None):
         current = preferred or self.results.currentData()
@@ -613,10 +702,13 @@ class StudioWindow(QMainWindow):
             self.active_directory = None
             self.editor.setEnabled(False)
             self.selection_method.clear()
+            self.title_preview_button.setChecked(False)
+            self.title_preview_button.setEnabled(False)
             self.preview.show_video(None)
             self.update_buttons()
             return
         clip = self.active
+        self.title_preview_button.setEnabled(True)
         directory = clip.latest()
         self.active_directory = directory
         self.preview.show_video(directory / (clip.stem + ".mp4"))
@@ -633,7 +725,7 @@ class StudioWindow(QMainWindow):
         except (OSError, ValueError, TypeError, KeyError):
             self.selection_method.clear()
         try:
-            edit = read_edit(clip, directory, self.settings.brand.show_title)
+            edit = read_edit(clip, directory)
             self.editor.populate(edit.model_dump(), clip.source_duration)
             self.baseline = self.editor.snapshot()
             draft = self.drafts.get((clip.job, clip.stem))
@@ -650,6 +742,20 @@ class StudioWindow(QMainWindow):
             self.editor.setEnabled(False)
             self.set_status(f"편집 정보를 읽을 수 없습니다. {exc}", True)
         self.update_buttons()
+        self.refresh_title_preview()
+
+    def update_title_brand(self):
+        self.editor.use_brand(self.settings.brand, self.brand_presets.active)
+
+    def toggle_title_preview(self, enabled):
+        self.previews.setCurrentWidget(self.title_preview if enabled else self.preview)
+        if enabled and hasattr(self.preview, "player"):
+            self.preview.player.pause()
+        self.refresh_title_preview()
+
+    def refresh_title_preview(self):
+        if self.active and self.title_preview_button.isChecked():
+            self.title_preview.design(self.editor.title.text(), self.editor.preview_brand(), self.settings.render)
 
     @staticmethod
     def review_label(report):
@@ -753,6 +859,8 @@ class StudioWindow(QMainWindow):
                     self.base_brand = self.settings.brand
                 self.store.setValue("preferences", json.dumps(preferences, ensure_ascii=False))
                 self.store.sync()
+                self.update_title_brand()
+                self.refresh_title_preview()
                 self.set_status("설정을 저장했습니다. 다음 분석과 렌더링에 적용됩니다.")
         finally:
             dialog.deleteLater()
@@ -762,7 +870,8 @@ class StudioWindow(QMainWindow):
             connected = self.publisher.vault.read("account").get("channel", {}).get("title", "")
         except (OSError, ValueError):
             connected = ""
-        dialog = BrandDialog(self.base_brand, self.brand_presets, connected, self)
+        text = self.editor.title.text() if self.active else "작은 습관이 만드는 큰 변화"
+        dialog = BrandDialog(self.base_brand, self.brand_presets, connected, self, render=self.settings.render, text=text)
         try:
             if not dialog.exec():
                 return
@@ -771,16 +880,23 @@ class StudioWindow(QMainWindow):
             self.settings.brand = self.brand_presets.entries[name]
             self.store.setValue("brand-presets", self.brand_presets.model_dump_json())
             self.store.sync()
-            if self.active and self.baseline and self.editor.show_title.isChecked() == self.baseline["show_title"]:
-                self.editor.show_title.setChecked(self.settings.brand.show_title)
+            self.update_title_brand()
+            self.refresh_title_preview()
             self.set_status(f"브랜드 적용 · {name or '기본 브랜드'}")
         finally:
             dialog.deleteLater()
 
     def closeEvent(self, event):
         if self.task:
-            self.set_status("작업이 끝난 뒤 닫을 수 있습니다.")
             event.ignore()
+            if self.confirming_stop or self.exit_after_stop:
+                return
+            if self.confirm_stop(True):
+                if self.task:
+                    self.exit_after_stop = True
+                    self.stop_task(self.task)
+                else:
+                    QTimer.singleShot(0, self.close)
             return
         if self.drafts:
             answer = QMessageBox.question(self, "저장되지 않은 편집", "편집 내용을 저장하지 않고 종료할까요?")
@@ -788,6 +904,7 @@ class StudioWindow(QMainWindow):
                 event.ignore()
                 return
         self.timer.stop()
+        self.title_preview.shutdown()
         self.preview.release()
         event.accept()
 

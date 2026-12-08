@@ -15,7 +15,8 @@ max_line_cells: 24
 review_with_ollama: false
 keywords: []
 show_title: true
-title_size: 46
+title_mode: full
+title_size: 100
 title_margin_top: 195
 logo: null
 logo_width: 150

@@ -9,6 +9,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
+from app.cancel import check
 from app.config import Settings
 from app.highlight import keywords
 from app.local_llm import Ollama, OllamaError
@@ -122,6 +123,7 @@ class Publisher:
         return None
 
     def publish(self, path: Path, post: Post, channel_id: str, progress) -> dict:
+        check()
         snapshot = file_snapshot(path)
         size = snapshot[2]
         if size <= 0 or path.suffix.lower() != ".mp4":
@@ -174,6 +176,7 @@ class Publisher:
         progress(0, "upload")
         with path.open("rb") as video:
             while True:
+                check()
                 if file_snapshot(path) != snapshot:
                     raise YouTubeError("업로드 중 MP4가 변경되었습니다.")
                 if not record["session"]:

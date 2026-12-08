@@ -5,13 +5,15 @@ from pathlib import Path
 from pydantic import Field
 from PySide6.QtWidgets import (
     QCheckBox, QComboBox, QDialog, QDoubleSpinBox, QFileDialog, QFormLayout, QHBoxLayout,
-    QLineEdit, QSpinBox, QTabWidget, QVBoxLayout, QWidget,
+    QLineEdit, QScrollArea, QSpinBox, QTabWidget, QVBoxLayout, QWidget,
 )
 
 from app.branding import AUDIO_TYPES, make_sound
-from app.config import SOUNDS, Brand, ConfigModel
+from app.config import SOUNDS, Brand, ConfigModel, Render
+from app.desktop_title import TitlePreview
 from app.desktop_widgets import button, label
 from app.validation import VIDEO_SUFFIXES
+from app.title_layout import ALIGNMENT, MODES
 
 SOUND_NAMES = {"start": "시그니처 시작", "end": "시그니처 종료", "key": "핵심 발언", "stat": "통계",
                "twist": "반전", "transition": "장면 전환"}
@@ -55,10 +57,11 @@ class AssetPicker(QWidget):
 
 
 class BrandDialog(QDialog):
-    def __init__(self, base: Brand, presets: BrandPresets, channel: str, parent=None):
+    def __init__(self, base: Brand, presets: BrandPresets, channel: str, parent=None, *,
+                 render: Render | None = None, text: str = "작은 습관이 만드는 큰 변화"):
         super().__init__(parent)
         self.setWindowTitle("채널 브랜드")
-        self.resize(650, 520)
+        self.resize(850, 655)
         self.base = base
         self.presets = presets.model_copy(deep=True)
         self.current = base
@@ -70,17 +73,31 @@ class BrandDialog(QDialog):
         self.name = QLineEdit()
         self.name.setMaxLength(64)
         self.name.setPlaceholderText(channel or "기본 브랜드에 저장")
-        self.title_enabled = QCheckBox("본문 상단에 선정한 타이틀 표시")
+        self.render_settings = render or Render()
+        self.title_mode = QComboBox()
+        for value, title in MODES.items():
+            self.title_mode.addItem(title, value)
         self.title_font = QLineEdit()
         self.title_font.setPlaceholderText("자막 글꼴 사용")
         self.title_color = QLineEdit()
         self.title_color.setPlaceholderText("자막 색 사용 · #RRGGBB")
         self.title_outline = QLineEdit()
         self.title_outline.setPlaceholderText("자막 외곽선 색 사용 · #RRGGBB")
-        self.title_size = self.spin(20, 90, " px")
-        self.title_top = self.spin(100, 450, " px")
-        self.title_duration = self.spin(1, 15, " 초", decimals=1)
+        self.title_size = self.spin(20, 250, " px")
+        self.title_top = self.spin(80, 850, " px")
+        self.title_duration = self.spin(1, 180, " 초", decimals=1)
+        self.title_align = QComboBox()
+        for value, (_, title) in ALIGNMENT.items():
+            self.title_align.addItem(title, value)
+        self.title_left = self.spin(48, 320, " px")
+        self.title_right = self.spin(48, 360, " px")
+        self.title_spacing = self.spin(0, 120, " px")
+        self.title_stroke = self.spin(-1, 24, " px", decimals=1)
+        self.title_stroke.setSpecialValueText("자막 외곽선 두께 사용")
+        self.title_fit = QCheckBox("세 줄·안전 영역에 맞춰 글자 크기 줄이기")
         self.title_bold = QCheckBox("굵은 글씨")
+        self.preview_text = QLineEdit(text)
+        self.preview = TitlePreview()
         self.intro = AssetPicker(VIDEO_SUFFIXES)
         self.outro = AssetPicker(VIDEO_SUFFIXES)
         self.music = AssetPicker(AUDIO_TYPES)
@@ -96,9 +113,23 @@ class BrandDialog(QDialog):
         self.message.setWordWrap(True)
 
         tabs = QTabWidget()
-        tabs.addTab(self.form(("", self.title_enabled), ("글꼴", self.title_font), ("글자색", self.title_color),
-                              ("외곽선 색", self.title_outline), ("크기", self.title_size), ("상단 여백", self.title_top),
-                              ("표시 시간", self.title_duration), ("", self.title_bold)), "상단 타이틀")
+        title_page = QWidget()
+        title_columns = QHBoxLayout(title_page)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setWidget(self.form(("표시 방식", self.title_mode), ("표시 시간", self.title_duration),
+                                   ("글꼴", self.title_font), ("글자색", self.title_color),
+                                   ("외곽선 색", self.title_outline), ("외곽선 두께", self.title_stroke),
+                                   ("크기", self.title_size), ("정렬", self.title_align), ("상단 여백", self.title_top),
+                                   ("왼쪽 안전 여백", self.title_left), ("오른쪽 안전 여백", self.title_right),
+                                   ("줄 간격", self.title_spacing), ("", self.title_bold), ("", self.title_fit)))
+        title_columns.addWidget(scroll, 2)
+        preview = QVBoxLayout()
+        preview.addWidget(label("미리보기 문구", "muted"))
+        preview.addWidget(self.preview_text)
+        preview.addWidget(self.preview, 1)
+        title_columns.addLayout(preview, 1)
+        tabs.addTab(title_page, "상단 타이틀")
         tabs.addTab(self.form(("인트로 영상", self.intro), ("아웃트로 영상", self.outro), ("배경음악", self.music),
                               ("배경음악 음량", self.music_db), ("효과음 음량", self.effects_db),
                               ("발언 중 배경음악 덕킹 강도", self.duck)), "영상과 믹스")
@@ -125,6 +156,14 @@ class BrandDialog(QDialog):
         self.selected.currentIndexChanged.connect(self.load)
         self.selected.setCurrentIndex(max(0, self.selected.findData(presets.active)))
         self.load()
+        for signal in (self.title_mode.currentIndexChanged, self.title_align.currentIndexChanged,
+                       self.title_font.textChanged, self.title_color.textChanged, self.title_outline.textChanged,
+                       self.preview_text.textChanged, self.title_size.valueChanged, self.title_duration.valueChanged,
+                       self.title_top.valueChanged, self.title_left.valueChanged, self.title_right.valueChanged,
+                       self.title_spacing.valueChanged, self.title_stroke.valueChanged,
+                       self.title_bold.toggled, self.title_fit.toggled):
+            signal.connect(self.refresh_preview)
+        self.refresh_preview()
 
     @staticmethod
     def spin(low, high, suffix, *, decimals=0):
@@ -151,7 +190,7 @@ class BrandDialog(QDialog):
         name = self.selected.currentData()
         self.current = brand = self.presets.entries.get(name, self.base)
         self.name.setText(name)
-        self.title_enabled.setChecked(brand.show_title)
+        self.title_mode.setCurrentIndex(self.title_mode.findData(brand.title_display))
         self.title_bold.setChecked(brand.title_bold)
         self.title_font.setText(brand.title_font_name or "")
         self.title_color.setText(brand.title_color or "")
@@ -159,6 +198,12 @@ class BrandDialog(QDialog):
         self.title_size.setValue(brand.title_size)
         self.title_top.setValue(brand.title_margin_top)
         self.title_duration.setValue(brand.title_duration)
+        self.title_align.setCurrentIndex(self.title_align.findData(brand.title_alignment))
+        self.title_left.setValue(brand.title_margin_left)
+        self.title_right.setValue(brand.title_margin_right)
+        self.title_spacing.setValue(brand.title_line_spacing)
+        self.title_stroke.setValue(-1 if brand.title_outline_width is None else brand.title_outline_width)
+        self.title_fit.setChecked(brand.title_auto_fit)
         self.intro.set_path(brand.intro)
         self.outro.set_path(brand.outro)
         self.music.set_path(brand.audio.music)
@@ -169,6 +214,32 @@ class BrandDialog(QDialog):
         self.automatic.setChecked(brand.audio.automatic)
         for kind, picker in self.sounds.items():
             picker.set_path(brand.audio.effects.get(kind))
+
+    def title_values(self):
+        mode = self.title_mode.currentData()
+        return {"show_title": mode != "off", "title_mode": mode, "title_bold": self.title_bold.isChecked(),
+                "title_font_name": self.title_font.text().strip() or None,
+                "title_color": self.title_color.text().strip() or None,
+                "title_outline_color": self.title_outline.text().strip() or None,
+                "title_size": self.title_size.value(), "title_margin_top": self.title_top.value(),
+                "title_duration": self.title_duration.value(), "title_alignment": self.title_align.currentData(),
+                "title_margin_left": self.title_left.value(), "title_margin_right": self.title_right.value(),
+                "title_line_spacing": self.title_spacing.value(),
+                "title_outline_width": None if self.title_stroke.value() < 0 else self.title_stroke.value(),
+                "title_auto_fit": self.title_fit.isChecked()}
+
+    def refresh_preview(self):
+        self.title_duration.setEnabled(self.title_mode.currentData() == "timed")
+        try:
+            design = Brand.model_validate(self.current.model_dump() | self.title_values())
+            self.preview.design(self.preview_text.text(), design, self.render_settings)
+        except ValueError:
+            self.preview.shutdown()
+            self.preview.warning("글꼴과 색상 값을 확인하세요.")
+
+    def done(self, result):
+        self.preview.shutdown()
+        super().done(result)
 
     def export_sounds(self):
         selected = QFileDialog.getExistingDirectory(self, "효과음을 저장할 폴더 선택")
@@ -190,11 +261,8 @@ class BrandDialog(QDialog):
             data = self.current.model_dump()
             effects = {kind: path for kind, picker in self.sounds.items() if (path := picker.value()) is not None}
             music = self.music.value()
-            data.update(show_title=self.title_enabled.isChecked(), title_bold=self.title_bold.isChecked(),
-                        title_font_name=self.title_font.text().strip() or None, title_color=self.title_color.text().strip() or None,
-                        title_outline_color=self.title_outline.text().strip() or None, title_size=self.title_size.value(),
-                        title_margin_top=self.title_top.value(), title_duration=self.title_duration.value(),
-                        intro=self.intro.value(), outro=self.outro.value(),
+            data.update(self.title_values())
+            data.update(intro=self.intro.value(), outro=self.outro.value(),
                         audio={"signature": self.signature.isChecked(), "automatic": self.automatic.isChecked(),
                                "music": music, "effects": effects, "music_db": self.music_db.value(),
                                "effects_db": self.effects_db.value(), "ducking": self.duck.value()})

@@ -14,12 +14,13 @@ import pytest
 pytest.importorskip("PySide6")
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6.QtCore import QCoreApplication, QEvent, QMimeData, QPointF, QSettings, Qt, QUrl
+from PySide6.QtCore import QCoreApplication, QEvent, QMimeData, QPointF, QSettings, QTimer, Qt, QUrl
 from PySide6.QtGui import QDropEvent
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QWidget
 
 from app import desktop
+from app.cancel import check
 from app.desktop_brand import BrandDialog, BrandPresets
 from app.config import Region
 from app.desktop_widgets import SettingsDialog, apply_preferences
@@ -197,15 +198,17 @@ def test_switching_drafts_and_rendering_one_edited_clip(window, settings, tmp_pa
     window.refresh_results()
     editor = window.editor
     editor.title.setText("정확한 편집 제목")
+    editor.publication_title.setText("별도의 게시 제목")
     editor.start.setValue(0.75)
     editor.end.setValue(3.25)
     editor.cues.item(0, 2).setText("검증용 수정 자막")
-    editor.show_title.setChecked(True)
+    editor.title_mode.setCurrentIndex(editor.title_mode.findData("full"))
     editor.mode.setCurrentIndex(editor.mode.findData("presentation"))
     window.clips.setCurrentRow(1)
     assert editor.title.text() == "한국어 쇼츠 2"
     window.clips.setCurrentRow(0)
     assert editor.title.text() == "정확한 편집 제목"
+    assert editor.publication_title.text() == "별도의 게시 제목"
     assert editor.cues.item(0, 2).text() == "검증용 수정 자막"
     assert editor.mode.currentData() == "presentation"
 
@@ -227,6 +230,7 @@ def test_switching_drafts_and_rendering_one_edited_clip(window, settings, tmp_pa
     assert not (job / "edits" / "short_02").exists()
     assert {path: digest_file(path) for path in originals} == originals
     assert window.active_directory == output and not window.drafts
+    assert json_read(output / "edit.json")["publication_title"] == "별도의 게시 제목"
 
 
 def test_preferences_preserve_existing_config_and_validate_colors(window, settings, monkeypatch):
@@ -312,7 +316,7 @@ def test_channel_brand_presets_restore_and_preserve_distinct_styles(window, tmp_
     custom = make_sound("key", tmp_path / "내 효과음.wav")
 
     def save_first(dialog):
-        assert dialog.title_enabled.isChecked()
+        assert dialog.title_mode.currentData() == "full"
         dialog.name.setText("강의 채널")
         dialog.title_color.setText("#00CCAA")
         dialog.sounds["key"].set_path(custom)
@@ -327,7 +331,7 @@ def test_channel_brand_presets_restore_and_preserve_distinct_styles(window, tmp_
     def save_second(dialog):
         dialog.selected.setCurrentIndex(dialog.selected.findData(""))
         dialog.name.setText("인터뷰 채널")
-        dialog.title_enabled.setChecked(False)
+        dialog.title_mode.setCurrentIndex(dialog.title_mode.findData("off"))
         dialog.title_color.setText("#FECA77")
         dialog.accept()
         return dialog.result()
@@ -347,3 +351,71 @@ def test_channel_brand_presets_restore_and_preserve_distinct_styles(window, tmp_
     monkeypatch.setattr(BrandDialog, "exec", restore)
     window.brand_button.click()
     assert window.settings.brand.show_title and window.settings.brand.audio.effects["key"] == custom
+
+
+def wait_for_stop(task):
+    assert task.cancellation.event.wait(12)
+    check()
+
+
+def choose_in_modal(text, expected):
+    boxes = []
+
+    def click():
+        dialog = QApplication.activeModalWidget()
+        if dialog is None:
+            QTimer.singleShot(5, click)
+            return
+        boxes.append(dialog.text())
+        next(button for button in dialog.buttons() if button.text() == text).click()
+
+    QTimer.singleShot(0, click)
+    return boxes, expected
+
+
+def test_stop_confirmation_and_new_work_after_cancel(window, settings, monkeypatch):
+    assert not window.stop_button.isEnabled()
+    window.launch(wait_for_stop)
+    assert window.stop_button.isEnabled()
+    boxes, expected = choose_in_modal("계속 진행", "현재 진행 중인 작업이 중단됩니다. 작업을 중단하시겠습니까?")
+    window.stop_button.click()
+    assert boxes == [expected] and window.task and not window.task.cancellation.requested
+    task = window.task
+    boxes, expected = choose_in_modal("작업 중단", expected)
+    window.stop_button.click()
+    assert boxes == [expected] and task.cancellation.requested
+    assert not window.stop_button.isEnabled()
+    until(lambda: window.task is None)
+    assert window.status.text() == "사용자 중단"
+    monkeypatch.setattr(window.publisher, "publish", lambda *args: pytest.fail("cancelled work must not upload"))
+    prefs = {"enabled": True, "channel_id": "fixture", "made_for_kids": False}
+    window.auto_post(task, {"status": "completed"}, settings, prefs)
+    completed = []
+    window.launch(lambda _: 7, completed.append)
+    until(lambda: completed == [7])
+
+
+def test_close_during_work_confirm_exit_or_cancel(window):
+    window.launch(wait_for_stop)
+    task = window.task
+    wording = "현재 진행 중인 작업이 중단됩니다. 프로그램을 종료하시겠습니까?"
+    boxes, expected = choose_in_modal("취소", wording)
+    window.close()
+    assert boxes == [expected] and window.isVisible() and window.task is task
+    assert not task.cancellation.requested
+    boxes, expected = choose_in_modal("종료", wording)
+    window.close()
+    until(lambda: window.task is None and not window.isVisible())
+    assert boxes == [expected]
+
+
+def test_title_preview_reacts_without_rerendering(window, settings, tmp_path, film, korean_transcript):
+    put_job(settings, tmp_path, film, korean_transcript)
+    window.refresh_results()
+    window.title_preview_button.setChecked(True)
+    until(lambda: not window.title_preview.pixmap.isNull(), timeout=10000)
+    previous = window.title_preview.pixmap.toImage()
+    window.editor.title.setText("새로운 표시 제목을 확인합니다")
+    until(lambda: not window.title_preview.pixmap.isNull()
+          and window.title_preview.pixmap.toImage() != previous, timeout=10000)
+    assert not window.active.versions.exists()

@@ -104,6 +104,7 @@ def test_korean_cues_rebase_and_wrap(tmp_path, settings, hardware, korean_transc
     stem = tmp_path / "자막"
     settings.brand.keywords = ["방법", "습관이"]
     settings.brand.show_title = True
+    settings.brand.title_mode = "timed"
     count = write_subtitles(korean_transcript, clip, stem, settings.brand, settings.render, "Noto Sans CJK KR")
     srt = stem.with_suffix(".srt").read_text(encoding="utf-8-sig")
     ass = stem.with_suffix(".ass").read_text(encoding="utf-8-sig")

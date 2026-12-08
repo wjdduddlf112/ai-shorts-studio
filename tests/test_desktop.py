@@ -17,6 +17,9 @@ CASES = [
     "test_edited_caption_keeps_words_when_reflowing",
     "test_youtube_dialogs_require_consent_and_audience",
     "test_channel_brand_presets_restore_and_preserve_distinct_styles",
+    "test_stop_confirmation_and_new_work_after_cancel",
+    "test_close_during_work_confirm_exit_or_cancel",
+    "test_title_preview_reacts_without_rerendering",
 ]
 
 

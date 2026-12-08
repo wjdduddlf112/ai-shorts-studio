@@ -8,6 +8,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from urllib.parse import parse_qs, urlsplit
 
+from app.cancel import check, commit
 from app.validation import file_lock
 
 VIDEO_ID = re.compile(r"[A-Za-z0-9_-]{11}\Z")
@@ -58,11 +59,13 @@ def download(url: str, input_folder: Path, rights_confirmed: bool, progress) -> 
             stage = Path(temporary) / "source.mp4"
 
             def received(event):
+                check()
                 total = event.get("total_bytes") or event.get("total_bytes_estimate")
                 if event["status"] == "downloading" and total:
                     progress(min(90, 5 + int(85 * event["downloaded_bytes"] / total)), "download")
 
             def postprocess(event):
+                check()
                 if event["status"] == "started":
                     progress(91, "download_merge")
 
@@ -90,6 +93,7 @@ def download(url: str, input_folder: Path, rights_confirmed: bool, progress) -> 
                 raise RuntimeError(f"YouTube 다운로드 실패 · {str(exc).splitlines()[0][:350]}") from None
             if not stage.is_file() or stage.stat().st_size == 0:
                 raise RuntimeError("다운로드 결과 MP4가 없습니다.")
-            os.replace(stage, output)
+            with commit():
+                os.replace(stage, output)
     progress(100, "download")
     return output

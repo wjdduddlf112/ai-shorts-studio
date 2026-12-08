@@ -17,6 +17,7 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qs, urlencode, urlsplit
 from urllib.request import Request, build_opener
 
+from app.cancel import check
 from app.local_llm import NoRedirect
 
 AUTH = "https://accounts.google.com/o/oauth2/v2/auth"
@@ -190,6 +191,7 @@ def authorize(client: dict, open_browser=None, timeout: int = 180) -> tuple[str,
             raise YouTubeError("기본 웹 브라우저를 열 수 없습니다.")
         limit = time.monotonic() + timeout
         while not result and time.monotonic() < limit:
+            check()
             server.handle_request()
     if not result.get("code"):
         raise YouTubeError("Google 로그인이 취소되었거나 시간이 초과되었습니다.")

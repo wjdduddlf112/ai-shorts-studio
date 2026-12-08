@@ -3,7 +3,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from statistics import median
 
-from app.media import Media, MediaError, NO_CONSOLE
+from app.cancel import check
+from app.media import Media, MediaError, run_process
 
 SAMPLE_RATE = 2
 
@@ -52,8 +53,9 @@ def scan_faces(source: Path, info: Media, start: float, end: float) -> Scan:
            "-filter_threads", "1", "-vf", f"fps={SAMPLE_RATE},scale={w}:{h},format=gray",
            "-c:v", "rawvideo", "-threads:v", "1", "-f", "rawvideo", "pipe:1"]
     try:
-        raw = subprocess.run(cmd, capture_output=True, timeout=120, check=True,
-                             creationflags=NO_CONSOLE).stdout
+        result = run_process(cmd, timeout=120)
+        result.check_returncode()
+        raw = result.stdout
     except (OSError, subprocess.SubprocessError) as exc:
         raise MediaError(f"Could not decode frames for face detection: {exc}") from exc
     detector = cv2.CascadeClassifier(cv2.data.haarcascades + "haarcascade_frontalface_default.xml")
@@ -64,6 +66,7 @@ def scan_faces(source: Path, info: Media, start: float, end: float) -> Scan:
     observations = []
     count = len(raw) // (w * h)
     for index, frame in enumerate(np.frombuffer(raw[:count * w * h], dtype=np.uint8).reshape(-1, h, w)):
+        check()
         try:
             faces = detector.detectMultiScale(cv2.equalizeHist(frame), scaleFactor=1.12, minNeighbors=5,
                                               minSize=(18, 18))

@@ -13,7 +13,8 @@ from uuid import uuid4
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from app.branding import plan_brand
-from app.config import AutoEdit, Settings
+from app.cancel import Cancelled, check, commit
+from app.config import AutoEdit, Brand, Settings, TitleMode
 from app.layout import choose
 from app.media import probe
 from app.pipeline import Progress
@@ -44,11 +45,14 @@ class Caption(BaseModel):
 
 class Edit(BaseModel):
     model_config = ConfigDict(allow_inf_nan=False)
-    title: str = Field(min_length=1, max_length=150)
+    title: str = Field(min_length=1)
     start: float = Field(ge=0)
     end: float = Field(gt=0)
     layout: LayoutMode = "auto"
-    show_title: bool = False
+    show_title: bool | None = None  # v0.5.1 edit files
+    title_mode: TitleMode | None = None
+    title_duration: float | None = Field(None, ge=1, le=180)
+    publication_title: str = Field("", max_length=100)
     captions: list[Caption]
     options: AutoEdit = Field(default_factory=lambda: AutoEdit(intensity="off", speed=1))
 
@@ -56,6 +60,8 @@ class Edit(BaseModel):
     def validate_timeline(self):
         if not self.title.strip() or any(char in self.title for char in "\r\n\0"):
             raise ValueError("제목은 한 줄로 입력하세요.")
+        if any(char in self.publication_title for char in "<>\r\n\0"):
+            raise ValueError("YouTube 게시 제목에 사용할 수 없는 문자가 있습니다.")
         if self.end - self.start < 0.2:
             raise ValueError("종료 시각은 시작 시각보다 0.2초 이상 뒤여야 합니다.")
         if any(left.end > right.start + 0.0001 for left, right in zip(self.captions, self.captions[1:])):
@@ -120,15 +126,26 @@ def parse_time(value: str) -> float:
     return h * 3600 + m * 60 + s + ms / 1000
 
 
-def read_edit(clip: Clip, directory: Path, show_title: bool) -> Edit:
+def title_design(brand: Brand, mode: TitleMode | None, duration: float | None = None,
+                 legacy: bool | None = None) -> Brand:
+    mode = ("timed" if legacy else "off") if mode is None and legacy is not None else mode
+    if mode is None:
+        return brand
+    return brand.model_copy(update={"title_mode": mode, "show_title": mode != "off",
+                                    "title_duration": duration if duration is not None else brand.title_duration})
+
+
+def read_edit(clip: Clip, directory: Path) -> Edit:
     if directory != clip.job:
-        return Edit.model_validate(json_read(directory / "edit.json"))
+        data = json_read(directory / "edit.json")
+        if "publication_title" not in data:
+            data["publication_title"] = data["title"].replace("<", "").replace(">", "")[:100]
+        return Edit.model_validate(data)
     highlight = clip.highlight
     source = directory / f"{clip.stem}.source.json"
     if source.is_file():
         data = json_read(source)
         return Edit(title=highlight.title, start=highlight.start, end=highlight.end, layout=highlight.layout,
-                    show_title=data.get("branding", {}).get("top_title", show_title),
                     captions=data["captions"], options=data["options"])
     captions = []
     path = directory / (clip.stem + ".srt")
@@ -141,7 +158,7 @@ def read_edit(clip: Clip, directory: Path, show_title: bool) -> Edit:
             captions.append(Caption(start=round(start + highlight.start, 3),
                                     end=round(end + highlight.start, 3), text=" ".join(lines[2:])))
     return Edit(title=highlight.title, start=highlight.start, end=highlight.end,
-                layout=highlight.layout, show_title=show_title, captions=captions)
+                layout=highlight.layout, captions=captions)
 
 
 def source_captions(clip: Clip, start: float, end: float, settings: Settings) -> list[Caption]:
@@ -181,7 +198,19 @@ def edited_cues(edit: Edit, cap: int) -> list[Cue]:
 
 
 def render_edit(clip: Clip, edit: Edit, settings: Settings, progress: Progress | None = None) -> Path:
+    try:
+        return _render_edit(clip, edit, settings, progress)
+    except Cancelled:
+        json_write(settings.paths.logs / "edits" / f"cancelled-{uuid4().hex}.json", {
+            "source": str(clip.source), "clip": clip.stem, "status": "cancelled",
+            "finished_at_utc": datetime.now(timezone.utc).isoformat(),
+        })
+        raise
+
+
+def _render_edit(clip: Clip, edit: Edit, settings: Settings, progress: Progress | None) -> Path:
     def update(value: int, stage: str) -> None:
+        check()
         if progress:
             progress(value, stage)
 
@@ -196,7 +225,7 @@ def render_edit(clip: Clip, edit: Edit, settings: Settings, progress: Progress |
         raise ValueError(f"종료 시각은 원본 길이 {info.duration:.3f}초 이내여야 합니다.")
     settings = settings.model_copy(deep=True)
     settings.layout.mode = edit.layout
-    settings.brand.show_title = edit.show_title
+    settings.brand = title_design(settings.brand, edit.title_mode, edit.title_duration, edit.show_title)
     family = font_name(settings.brand)
     if not family:
         raise ValueError("한글 자막용 폰트를 설치하거나 설정에서 선택하세요.")
@@ -235,6 +264,8 @@ def render_edit(clip: Clip, edit: Edit, settings: Settings, progress: Progress |
             })
             if (generated / "fonts").exists():
                 shutil.rmtree(generated / "fonts")
-            os.replace(generated, target)
-    update(100, "done")
+            with commit():
+                os.replace(generated, target)
+    if progress:
+        progress(100, "done")
     return target

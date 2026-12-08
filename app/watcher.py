@@ -7,7 +7,8 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from app.pipeline import JobBusy, Pipeline, videos_in
-from app.validation import file_snapshot
+from app.cancel import Cancelled, current
+from app.validation import file_snapshot, json_read, json_write
 
 LOGGER = logging.getLogger(__name__)
 
@@ -46,11 +47,21 @@ class Watcher:
         self.input = pipeline.settings.paths.input
         self.conf = pipeline.settings.watch
         self.observed: dict[Path, Observed] = {}
+        self.suppression_file = pipeline.settings.paths.cache / "watch-cancelled.json"
+        try:
+            self.suppressed = json_read(self.suppression_file)
+            if not isinstance(self.suppressed, dict):
+                self.suppressed = {}
+        except (OSError, ValueError):
+            self.suppressed = {}
 
     def poll(self, paths: list[Path], now: float, on_source: Callable[[Path], None] | None = None) -> list[dict]:
         self.observed = {path: self.observed[path] for path in paths if path in self.observed}
         reports = []
+        signal = current.get()
         for path in paths:
+            if signal and signal.requested:
+                break
             try:
                 snapshot = file_snapshot(path)
             except OSError:
@@ -62,16 +73,25 @@ class Watcher:
             if (previous.attempted or not snapshot[2] or now - previous.unchanged_since < self.conf.stable_seconds
                     or not readable_without_writer(path)):
                 continue
+            key = str(path.resolve())
+            if self.suppressed.get(key) == list(snapshot):
+                previous.attempted = True
+                continue
             try:
                 if on_source:
                     on_source(path)
                 report = self.pipeline.run(path)
             except JobBusy:
                 continue
+            except Cancelled:
+                report = {"source": str(path), "status": "cancelled", "error": None}
             except (OSError, ValueError, RuntimeError) as exc:
                 LOGGER.error("Watch could not process %s: %s", path, exc)
                 report = {"source": str(path), "status": "failed", "error": str(exc)}
             previous.attempted = True
+            if report["status"] == "cancelled":
+                self.suppressed[key] = list(snapshot)
+                json_write(self.suppression_file, self.suppressed)
             LOGGER.info("Watch result %s for %s%s", report["status"], path.name,
                         " (duplicate)" if report.get("skipped_duplicate") else "")
             reports.append(report)

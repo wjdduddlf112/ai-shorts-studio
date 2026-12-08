@@ -12,6 +12,8 @@ LAYOUTS = ("auto", "face_focus", "presentation", "original_fit")
 Sound = Literal["start", "end", "key", "stat", "twist", "transition"]
 SOUNDS = ("start", "end", "key", "stat", "twist", "transition")
 LEGACY_BRAND = "9da8e283f9a2bf29c90bc072517b25cb611bfacdcf15ed2ef02680eed86a7d07"
+STOCK_BRAND_051 = "970218336c527561c4720d2e1393b3436e9db3de14e9abc960dad60faefb3298"
+TitleMode = Literal["full", "timed", "off"]
 
 
 class ConfigModel(BaseModel):
@@ -165,13 +167,20 @@ class Brand(ConfigModel):
     review_with_ollama: bool = False
     keywords: list[str] = Field(default_factory=list)
     show_title: bool = True
-    title_size: int = Field(46, ge=20, le=90)
-    title_margin_top: int = Field(195, ge=100, le=450)
-    title_duration: float = Field(3, ge=1, le=15)
+    title_mode: TitleMode = "full"
+    title_size: int = Field(100, ge=20, le=250)
+    title_margin_top: int = Field(195, ge=80, le=850)
+    title_duration: float = Field(3, ge=1, le=180)
     title_font_name: str | None = None
     title_color: str | None = None
     title_outline_color: str | None = None
     title_bold: bool = True
+    title_alignment: Literal["left", "center", "right"] = "center"
+    title_margin_left: int = Field(88, ge=48, le=320)
+    title_margin_right: int = Field(174, ge=48, le=360)
+    title_line_spacing: int = Field(10, ge=0, le=120)
+    title_outline_width: float | None = Field(None, ge=0, le=24)
+    title_auto_fit: bool = True
     logo: Path | None = None
     logo_width: int = Field(150, ge=20, le=330)
     logo_left: int = Field(92, ge=32, le=400)
@@ -179,6 +188,17 @@ class Brand(ConfigModel):
     intro: Path | None = None
     outro: Path | None = None
     audio: BrandAudio = Field(default_factory=BrandAudio)
+
+    @model_validator(mode="before")
+    @classmethod
+    def migrate_title(cls, value):
+        if isinstance(value, dict) and "title_mode" not in value and "title_duration" in value:
+            return value | {"title_mode": "timed" if value.get("show_title", True) else "off"}
+        return value
+
+    @property
+    def title_display(self) -> TitleMode:
+        return self.title_mode if self.show_title else "off"
 
     @field_validator("text_color", "accent_color", "outline_color", "canvas_color", "title_color", "title_outline_color")
     @classmethod
@@ -220,11 +240,12 @@ def read_yaml(path: Path) -> dict:
 def load_settings(config_path: Path, brand_path: Path, root: Path = ROOT) -> Settings:
     data = read_yaml(config_path)
     data["brand"] = read_yaml(brand_path)
-    # Upgrade the old shipped default while preserving edited brand files and explicit choices.
-    if data["brand"].get("show_title") is False:
+    if "title_mode" not in data["brand"]:
         supplied = brand_path.read_text(encoding="utf-8-sig").encode()
-        if hashlib.sha256(supplied).hexdigest() == LEGACY_BRAND:
-            data["brand"]["show_title"] = True
+        if hashlib.sha256(supplied).hexdigest() in (LEGACY_BRAND, STOCK_BRAND_051):
+            data["brand"].update(show_title=True, title_mode="full", title_size=100)
+        elif {"show_title", "title_size"} & data["brand"].keys():
+            data["brand"]["title_mode"] = "timed" if data["brand"].get("show_title", True) else "off"
     settings = Settings.model_validate(data)
     for field in Paths.model_fields:
         setattr(settings.paths, field, (root / getattr(settings.paths, field)).resolve())

@@ -11,8 +11,9 @@ from PySide6.QtWidgets import (
     QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
 )
 
-from app.config import AutoEdit, Settings
-from app.editing import Edit
+from app.config import AutoEdit, Brand, Settings
+from app.editing import Edit, title_design
+from app.title_layout import MODES
 
 LAYOUTS = {"auto": "자동 선택", "face_focus": "얼굴 중심", "presentation": "슬라이드 + PIP",
            "original_fit": "원본 비율 유지"}
@@ -319,15 +320,28 @@ class Editor(QWidget):
         super().__init__()
         self.loading = False
         self.title = QLineEdit()
-        self.title.setMaxLength(150)
-        self.title.setAccessibleName("쇼츠 제목")
+        self.title.setAccessibleName("쇼츠 상단 타이틀")
+        self.publication_title = QLineEdit()
+        self.publication_title.setMaxLength(100)
+        self.publication_title.setAccessibleName("YouTube 게시 제목")
+        self.publication_title.setPlaceholderText("자동 초안 사용")
         self.start = self.time_field("시작 시각")
         self.end = self.time_field("종료 시각")
         self.mode = QComboBox()
         self.mode.setAccessibleName("화면 구성")
         for mode, title in LAYOUTS.items():
             self.mode.addItem(title, mode)
-        self.show_title = QCheckBox("영상 상단에 제목 표시")
+        self.brand_title = Brand()
+        self.title_mode = QComboBox()
+        self.title_mode.addItem("브랜드 설정 사용", None)
+        for key, text in MODES.items():
+            self.title_mode.addItem(text, key)
+        self.title_duration = QDoubleSpinBox()
+        self.title_duration.setDecimals(1)
+        self.title_duration.setRange(1, 180)
+        self.title_duration.setSuffix(" 초")
+        self.title_duration.setValue(3)
+        self.title_duration.setVisible(False)
         self.options = EditOptions(AutoEdit(intensity="off", speed=1))
         self.cues = QTableWidget(0, 3)
         self.cues.setAccessibleName("자막 편집 표")
@@ -340,7 +354,7 @@ class Editor(QWidget):
         self.cues.setColumnWidth(0, 70)
         self.cues.setColumnWidth(1, 70)
         self.cues.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
-        self.cues.setMinimumHeight(105)
+        self.cues.setMinimumHeight(74)
 
         add, remove, refill = button("줄 추가"), button("삭제"), button("구간 자막 불러오기")
         add.clicked.connect(self.add_caption)
@@ -354,8 +368,14 @@ class Editor(QWidget):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(8)
-        layout.addWidget(label("제목", "muted"))
-        layout.addWidget(self.title)
+        headings = QHBoxLayout()
+        for text, field in (("상단 타이틀", self.title), ("YouTube 게시 제목", self.publication_title)):
+            column = QVBoxLayout()
+            column.setSpacing(4)
+            column.addWidget(label(text, "muted"))
+            column.addWidget(field)
+            headings.addLayout(column, 1)
+        layout.addLayout(headings)
         timing = QHBoxLayout()
         for title, control in (("시작 시각", self.start), ("종료 시각", self.end)):
             column = QVBoxLayout()
@@ -366,7 +386,10 @@ class Editor(QWidget):
         layout.addLayout(timing)
         layout.addWidget(label("화면 구성", "muted"))
         layout.addWidget(self.mode)
-        layout.addWidget(self.show_title)
+        display = QHBoxLayout()
+        display.addWidget(self.title_mode, 1)
+        display.addWidget(self.title_duration)
+        layout.addLayout(display)
         layout.addWidget(self.options)
         layout.addWidget(divider())
         layout.addWidget(label("자막", "title"))
@@ -382,9 +405,11 @@ class Editor(QWidget):
         layout.addWidget(self.render_button)
 
         for signal in (self.title.textChanged, self.start.valueChanged, self.end.valueChanged,
-                       self.mode.currentIndexChanged, self.show_title.toggled, self.cues.itemChanged,
+                       self.mode.currentIndexChanged, self.title_mode.currentIndexChanged, self.title_duration.valueChanged,
+                       self.publication_title.textChanged, self.cues.itemChanged,
                        self.options.changed):
             signal.connect(self._changed)
+        self.title_mode.currentIndexChanged.connect(self.update_title_duration)
 
     @staticmethod
     def time_field(name):
@@ -405,12 +430,18 @@ class Editor(QWidget):
         self.loading = True
         try:
             self.title.setText(data["title"])
+            self.publication_title.setText(data.get("publication_title", ""))
             for control in (self.start, self.end):
                 control.setMaximum(max(duration, data["end"]))
             self.start.setValue(data["start"])
             self.end.setValue(data["end"])
             self.mode.setCurrentIndex(self.mode.findData(data["layout"]))
-            self.show_title.setChecked(data["show_title"])
+            display = data.get("title_mode")
+            if display is None and data.get("show_title") is not None:
+                display = "timed" if data["show_title"] else "off"
+            self.title_mode.setCurrentIndex(max(0, self.title_mode.findData(display)))
+            self.title_duration.setValue(data.get("title_duration") or self.brand_title.title_duration)
+            self.update_title_duration()
             self.options.populate(AutoEdit.model_validate(data.get("options", {"intensity": "off", "speed": 1})))
             self.load_rows(data["captions"])
         finally:
@@ -422,14 +453,28 @@ class Editor(QWidget):
             self.append_row([str(row[key]) for key in ("start", "end", "text")])
 
     def snapshot(self) -> dict:
+        display = self.title_mode.currentData()
         return {
             "title": self.title.text(), "start": self.start.value(), "end": self.end.value(),
-            "layout": self.mode.currentData(), "show_title": self.show_title.isChecked(),
+            "layout": self.mode.currentData(), "title_mode": display,
+            "title_duration": self.title_duration.value() if display == "timed" else None,
+            "publication_title": self.publication_title.text().strip(),
             "options": self.options.values(),
             "captions": [{key: self.cues.item(row, column).text() if self.cues.item(row, column) else ""
                           for column, key in enumerate(("start", "end", "text"))}
                          for row in range(self.cues.rowCount())],
         }
+
+    def update_title_duration(self):
+        self.title_duration.setVisible(self.title_mode.currentData() == "timed")
+
+    def use_brand(self, brand: Brand, name: str):
+        self.brand_title = brand
+        self.title_mode.setItemText(0, f"{name or '기본 브랜드'} · {MODES[brand.title_display]}")
+        self.title_mode.setToolTip("개별 설정은 이 쇼츠의 표시 방식만 바꿉니다. 글꼴과 배치는 채널 브랜드에 따릅니다.")
+
+    def preview_brand(self) -> Brand:
+        return title_design(self.brand_title, self.title_mode.currentData(), self.title_duration.value())
 
     def edit(self) -> Edit:
         return Edit.model_validate(self.snapshot())

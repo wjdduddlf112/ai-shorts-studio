@@ -38,12 +38,12 @@ def main(destination: Path) -> None:
     settings = load_settings(ROOT / "config/default.yaml", ROOT / "config/brand.yaml")
     settings.highlights.mode = "rules"
     settings.layout.mode = "original_fit"
-    settings.render.width, settings.render.height = 540, 960
+    settings.render.width, settings.render.height = 1080, 1920
     settings.render.preset = "ultrafast"
     settings.edit.speed = 1.25
     settings.edit.zoom = True
-    if not settings.brand.show_title:
-        raise RuntimeError("The stock brand must enable a title after installation or upgrade")
+    if settings.brand.title_display != "full" or settings.brand.title_size != 100:
+        raise RuntimeError("The stock brand must use a 100 px full-body title after installation or upgrade")
     assets = settings.paths.cache / "brand-smoke"
     assets.mkdir(parents=True, exist_ok=True)
     family = font_name(settings.brand)
@@ -52,7 +52,6 @@ def main(destination: Path) -> None:
     settings.brand.intro = card(assets, "intro", 1.1, "132D33", "작은 습관의 힘", family)
     settings.brand.outro = card(assets, "outro", 0.9, "1B2940", "오늘 한 페이지부터", family)
     settings.brand.title_color = "#BFF7E2"
-    settings.brand.title_size = 52
     settings.brand.audio.music_db = -16
     settings.brand.audio.music = assets / "bed.wav"
     command(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i",
@@ -92,15 +91,15 @@ def main(destination: Path) -> None:
         raise RuntimeError("The installed engine did not apply speed and silence cuts")
     job = Path(report["output"])
     media = probe(job / "short_01.mp4")
-    if (media.width, media.height, media.codec) != (540, 960, "h264") or not media.audio_streams:
+    if (media.width, media.height, media.codec) != (1080, 1920, "h264") or not media.audio_streams:
         raise RuntimeError("Rendered short did not pass the video and audio stream checks")
     actual = report["clips"][0]["verified_output"]["branding"]
     events = {effect["kind"] for effect in actual["effects"]}
-    if not actual["top_title"] or not actual["music"] or not {"start", "end", "stat", "transition"} <= events:
+    if actual["title_mode"] != "full" or not actual["music"] or not {"start", "end", "stat", "transition"} <= events:
         raise RuntimeError(f"Expected branding did not render: {actual}")
     if abs(actual["intro_seconds"] - 1.1) > 0.01 or abs(actual["outro_seconds"] - 0.9) > 0.01:
         raise RuntimeError("The installed engine did not retain both branded segments")
-    for suffix in ("mp4", "srt"):
+    for suffix in ("mp4", "srt", "ass"):
         shutil.copyfile(job / f"short_01.{suffix}", destination / f"test-short.{suffix}")
     (destination / "brand-report.json").write_text(json.dumps(actual, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 

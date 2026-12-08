@@ -18,7 +18,7 @@ from app.validation import Highlight
 
 
 def test_old_shipped_brand_enables_title_without_changing_custom_config(tmp_path):
-    original = (ROOT / "config/brand.yaml").read_text(encoding="utf-8")
+    original = (ROOT / "tests/fixtures/brand-v051.yaml").read_text(encoding="utf-8")
     legacy = tmp_path / "brand.yaml"
     old = original.replace("show_title: true", "show_title: false")
     legacy.write_bytes(old.replace("\n", "\r\n").encode())
@@ -65,6 +65,7 @@ def test_brand_render_muxes_rolls_shifts_subtitles_and_ducks_music(tmp_path, set
     brand.title_color = "#55EE99"
     brand.title_font_name = font_name(brand)
     brand.title_duration = 2.5
+    brand.title_mode = "timed"
     brand.audio.effects["start"] = make_sound("start", tmp_path / "등록한 시작음.wav")
     with wave.open(str(brand.audio.effects["start"])) as generated:
         assert (generated.getnframes(), generated.getframerate()) == (25920, 48000)

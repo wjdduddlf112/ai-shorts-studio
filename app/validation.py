@@ -79,8 +79,17 @@ def file_snapshot(path: Path) -> tuple[int, int, int, int]:
 
 
 def digest_file(path: Path) -> str:
+    from app.cancel import current
+
     with path.open("rb") as handle:
-        return hashlib.file_digest(handle, "sha256").hexdigest()
+        signal = current.get()
+        if not signal:
+            return hashlib.file_digest(handle, "sha256").hexdigest()
+        digest = hashlib.sha256()
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            signal.check()
+            digest.update(chunk)
+        return digest.hexdigest()
 
 
 def json_read(path: Path):

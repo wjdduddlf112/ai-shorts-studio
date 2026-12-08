@@ -16,20 +16,24 @@ if ($process.ExitCode -ne 2 -or (Get-Content -LiteralPath $sentinel) -ne 'keep e
 }
 
 $target = Join-Path $env:RUNNER_TEMP 'AI Shorts Studio install 검증'
-$previous = Join-Path $env:RUNNER_TEMP 'AI-Shorts-Studio-0.5.0-win-x64.exe'
-Invoke-WebRequest -Uri 'https://github.com/wjdduddlf112/ai-shorts-studio/releases/download/v0.5.0/AI-Shorts-Studio-0.5.0-win-x64.exe' -OutFile $previous
-$previousDigest = '7a619c42d2e1c87937d96a8fea254f401a53aaae8ad15177dfaef685717b0a0e'
+$previous = Join-Path $env:RUNNER_TEMP 'AI-Shorts-Studio-0.5.1-win-x64.exe'
+Invoke-WebRequest -Uri 'https://github.com/wjdduddlf112/ai-shorts-studio/releases/download/v0.5.1/AI-Shorts-Studio-0.5.1-win-x64.exe' -OutFile $previous
+$previousDigest = '5e5aba90bc63c80a72fb17266a794dfe867ffdb28459cb266a0056873c53e924'
 if ((Get-FileHash -LiteralPath $previous -Algorithm SHA256).Hash -ne $previousDigest) {
     throw 'The previous installer did not match its published checksum.'
 }
 $process = Start-Process -FilePath $previous -ArgumentList "/S /D=$target" -PassThru -Wait
 $marker = Join-Path $target '.studio-installed'
-if ($process.ExitCode -ne 0 -or (Get-Content -LiteralPath $marker) -ne '0.5.0') {
-    throw 'Could not install v0.5.0 before the upgrade test.'
+if ($process.ExitCode -ne 0 -or (Get-Content -LiteralPath $marker) -ne '0.5.1') {
+    throw 'Could not install v0.5.1 before the upgrade test.'
 }
 $config = Join-Path $target 'config\default.yaml'
-Add-Content -LiteralPath $config -Value '# Keep this v0.5.0 configuration'
+Add-Content -LiteralPath $config -Value '# Keep this v0.5.1 configuration'
 $configDigest = (Get-FileHash -LiteralPath $config).Hash
+$account = Join-Path $env:LOCALAPPDATA 'AI Shorts Studio\YouTube\upgrade-test-account.dat'
+& python -c "from app.youtube_auth import Vault; Vault().write('upgrade-test-account', {'channel': {'id': 'upgrade-test-channel'}, 'refresh_token': 'upgrade-test-fixture'})"
+if ($LASTEXITCODE -ne 0) { throw 'Could not seed the encrypted upgrade fixture.' }
+$accountDigest = (Get-FileHash -LiteralPath $account).Hash
 foreach ($folder in 'input', 'output', 'models', 'cache', '.venv') {
     $data = Join-Path $target $folder
     $null = [IO.Directory]::CreateDirectory($data)
@@ -38,9 +42,10 @@ foreach ($folder in 'input', 'output', 'models', 'cache', '.venv') {
 $process = Start-Process -FilePath $installer[0].FullName -ArgumentList "/S /D=$target" -PassThru -Wait
 $expectedVersion = $installer[0].Name -replace '^AI-Shorts-Studio-(.*)-win-x64\.exe$', '$1'
 if ($process.ExitCode -ne 0 -or (Get-Content -LiteralPath $marker) -ne $expectedVersion) {
-    throw "The v0.5.0 upgrade failed with exit $($process.ExitCode)."
+    throw "The v0.5.1 upgrade failed with exit $($process.ExitCode)."
 }
 if ((Get-FileHash -LiteralPath $config).Hash -ne $configDigest) { throw 'Upgrade changed the previous configuration.' }
+if ((Get-FileHash -LiteralPath $account).Hash -ne $accountDigest) { throw 'Upgrade changed the encrypted channel connection.' }
 foreach ($folder in 'input', 'output', 'models', 'cache', '.venv') {
     if ((Get-Content -LiteralPath (Join-Path $target "$folder\recovery-test.txt")) -ne 'preserve me') {
         throw "Upgrade did not preserve $folder."
@@ -79,6 +84,8 @@ try {
     $env:PYTHONPATH = $target
     & $python (Join-Path $PSScriptRoot 'windows-smoke.py') $proof
     if ($LASTEXITCODE -ne 0) { throw "Installed video pipeline failed with exit $LASTEXITCODE." }
+    & $python -c "from app.youtube_auth import Vault; assert Vault().read('upgrade-test-account')['channel']['id'] == 'upgrade-test-channel'"
+    if ($LASTEXITCODE -ne 0) { throw 'The installed runtime could not read the preserved channel connection.' }
     $screenshot = Join-Path $proof 'gui-windows.png'
     & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $target 'scripts\desktop.ps1') -SmokeScreenshot $screenshot
     if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $screenshot -PathType Leaf)) {
@@ -104,4 +111,4 @@ foreach ($kept in 'input\Windows-smoke.mp4', 'output', 'logs\windows-bootstrap.l
 if (-not (Get-ChildItem -LiteralPath (Join-Path $target 'output') -Recurse -File -Filter 'short_01.mp4')) {
     throw 'Uninstall removed the rendered short.'
 }
-Write-Host 'Windows v0.5.0 upgrade, repair, diagnostics, yt-dlp runtime, short rendering, GUI preview, and uninstall passed.'
+Write-Host 'Windows v0.5.1 upgrade, repair, diagnostics, yt-dlp runtime, short rendering, GUI preview, and uninstall passed.'

@@ -1,7 +1,6 @@
 import json
 import math
 import re
-import shutil
 from collections.abc import Callable
 from contextlib import nullcontext
 from pathlib import Path
@@ -12,6 +11,7 @@ from app.config import Region, Render, Settings
 from app.hardware import available_threads
 from app.layout import LayoutPlan
 from app.media import Media, MediaError, command, encode_with_progress, probe
+from app.subtitle import stage_fonts
 from app.timeline import Timeline
 from app.validation import Highlight
 
@@ -183,16 +183,7 @@ def render(source: Path, info: Media, clip: Highlight, plan: LayoutPlan,
                       f"[{main}][logo]overlay={x}:{y}[branded]"])
         main = "branded"
         next_input += 1
-    font_arg = ""
-    if brand.font_dir:
-        fonts = directory / "fonts"
-        fonts.mkdir(exist_ok=True)
-        for file in brand.font_dir.iterdir():
-            if file.is_file() and file.suffix.lower() in {".ttf", ".ttc", ".otf"}:
-                target = fonts / file.name
-                if not target.exists():
-                    shutil.copyfile(file, target)
-        font_arg = ":fontsdir=fonts"
+    font_arg = stage_fonts(brand, directory)
     audio_index = info.audio_index
     audio_args = []
     voice = None

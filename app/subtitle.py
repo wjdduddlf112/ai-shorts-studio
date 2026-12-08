@@ -10,6 +10,7 @@ from pathlib import Path
 from app.config import Brand, Render
 from app.hardware import optional_command
 from app.highlight import keywords
+from app.title_layout import title_layout
 from app.validation import Highlight, Transcript
 
 LOGGER = logging.getLogger(__name__)
@@ -201,40 +202,74 @@ def write_subtitles(transcript: Transcript, clip: Highlight, stem: Path, brand: 
     return write_cues(cues, clip, stem, brand, render, family, glossary)
 
 
+ASS_STYLES = ("[V4+ Styles]\nFormat: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, "
+              "BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, "
+              "Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n")
+ASS_EVENTS = "\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"
+
+
+def ass_header(render: Render) -> str:
+    return (f"[Script Info]\nScriptType: v4.00+\nPlayResX: {render.width}\nPlayResY: {render.height}"
+            "\nWrapStyle: 2\nScaledBorderAndShadow: yes\n\n" + ASS_STYLES)
+
+
+def title_ass(text: str, brand: Brand, render: Render, family: str, offset: float, duration: float) -> tuple[str, str]:
+    if brand.title_display == "off" or not text.strip():
+        return "", ""
+    plan = title_layout(text, brand)
+    ratio = render.width / 1080
+    font = brand.title_font_name or family
+    colors = (f"{color(brand.title_color or brand.text_color)},{color(brand.accent_color)},"
+              f"{color(brand.title_outline_color or brand.outline_color)}")
+    style = (f"Style: Title,{font},{round(plan.size * ratio)},{colors},&H80000000,{(-1 if brand.title_bold else 0)},"
+             f"0,0,0,100,100,0,0,1,{plan.outline * ratio:.2f},{brand.shadow * ratio:.2f},{plan.align},0,0,0,1\n")
+    visible = min(brand.title_duration, duration) if brand.title_display == "timed" else duration
+    # Concat can round the first outro timestamp down by a microsecond before libass converts to milliseconds.
+    guard = .001 if visible == duration else 0
+    end = math.floor((offset + visible - guard) * 100 + 1e-7) / 100
+    events = []
+    for index, text_line in enumerate(plan.lines):
+        x = round(plan.x * ratio)
+        y = round((plan.top + index * plan.spacing) * ratio)
+        event = r"{\pos(" + f"{x},{y}" + r")}"
+        events.append(f"Dialogue: 0,{clock(offset, True)},{clock(end, True)},Title,,0,0,0,,{event}{ass_text(text_line)}\n")
+    return style, "".join(events)
+
+
+def stage_fonts(brand: Brand, directory: Path) -> str:
+    if not brand.font_dir:
+        return ""
+    fonts = directory / "fonts"
+    fonts.mkdir(exist_ok=True)
+    for file in brand.font_dir.iterdir():
+        if file.is_file() and file.suffix.lower() in {".ttf", ".ttc", ".otf"}:
+            target = fonts / file.name
+            if not target.exists():
+                shutil.copyfile(file, target)
+    return ":fontsdir=fonts"
+
+
 def write_cues(cues: list[Cue], clip: Highlight, stem: Path, brand: Brand,
                render: Render, family: str, glossary: list[str] | None = None, *,
                emphasis: bool = True, duration: float | None = None, offset: float = 0) -> int:
     ratio = render.width / 1080
     body_duration = duration if duration is not None else clip.end - clip.start
     # ASS has centisecond precision. Keep its final frame inside the body at a bookend cut.
-    ass_limit = math.floor((offset + body_duration) * 100 + 1e-7) / 100
+    ass_limit = math.floor((offset + body_duration - .001) * 100 + 1e-7) / 100
+    title_style, title_events = title_ass(clip.title, brand, render, family, offset, body_duration)
     with stem.with_suffix(".srt").open("w", encoding="utf-8-sig", newline="\n") as file:
         for index, cue in enumerate(cues, 1):
             file.write(f"{index}\n{clock(offset + cue.start, False)} --> {clock(offset + cue.end, False)}\n"
                        + "\n".join(cue.lines) + "\n\n")
     effect = f"1,{brand.outline_width * ratio:.1f},{brand.shadow * ratio:.1f}"
     left, right = round(brand.margin_left * ratio), round(brand.margin_right * ratio)
-    style = ("[V4+ Styles]\nFormat: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, "
-             "BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, "
-             "Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n")
     with stem.with_suffix(".ass").open("w", encoding="utf-8-sig", newline="\n") as file:
-        file.write(f"[Script Info]\nScriptType: v4.00+\nPlayResX: {render.width}\nPlayResY: {render.height}"
-                   "\nWrapStyle: 2\nScaledBorderAndShadow: yes\n\n" + style)
-        styles = (("Caption", family, brand.font_size, brand.text_color, brand.outline_color, brand.bold, 2, brand.margin_bottom),
-                  ("Title", brand.title_font_name or family, brand.title_size, brand.title_color or brand.text_color,
-                   brand.title_outline_color or brand.outline_color, brand.title_bold, 8, brand.title_margin_top))
-        for name, font, size, primary, outline, bold, alignment, vertical in styles:
-            common = f"{color(primary)},{color(brand.accent_color)},{color(outline)}"
-            flags = -1 if bold else 0
-            file.write(f"Style: {name},{font},{round(size * ratio)},{common},&H80000000,{flags},0,0,0,"
-                       f"100,100,0,0,{effect},{alignment},{left},{right},{round(vertical * ratio)},1\n")
-        file.write("\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n")
-        if brand.show_title:
-            title_cap = int((1080 - brand.margin_left - brand.margin_right) / (brand.title_size * 0.60))
-            parts = list(split_long(Token(0, 1, clip.title), title_cap))[:2]
-            title = r"\N".join(ass_text(part.text.strip()) for part in parts)
-            title_end = min(ass_limit, offset + brand.title_duration)
-            file.write(f"Dialogue: 0,{clock(offset, True)},{clock(title_end, True)},Title,,0,0,0,,{title}\n")
+        common = f"{color(brand.text_color)},{color(brand.accent_color)},{color(brand.outline_color)}"
+        flags = -1 if brand.bold else 0
+        file.write(ass_header(render))
+        file.write(f"Style: Caption,{family},{round(brand.font_size * ratio)},{common},&H80000000,{flags},0,0,0,"
+                   f"100,100,0,0,{effect},2,{left},{right},{round(brand.margin_bottom * ratio)},1\n")
+        file.write(title_style + ASS_EVENTS + title_events)
         terms = brand.keywords or [*(glossary or []), *(tag.lstrip("#") for tag in clip.hashtags)]
         for cue in cues:
             parts = []
