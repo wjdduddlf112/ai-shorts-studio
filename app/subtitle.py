@@ -271,7 +271,8 @@ def write_cues(cues: list[Cue], clip: Highlight, stem: Path, brand: Brand,
                    f"100,100,0,0,{effect},2,{left},{right},{round(brand.margin_bottom * ratio)},1\n")
         file.write(title_style + ASS_EVENTS + title_events)
         terms = brand.keywords or [*(glossary or []), *(tag.lstrip("#") for tag in clip.hashtags)]
-        for cue in cues:
+        # Keep the sidecar SRT and title even when speech captions are not burned in.
+        for cue in cues if render.burn_captions else []:
             parts = []
             used_accent = False
             for line in cue.lines:

@@ -544,6 +544,11 @@ class SettingsDialog(QDialog):
             self.quality.addItem(f"기존 사용자 설정 (CRF {self.original_quality[0]} / {self.original_quality[1]})", "custom")
         self.quality.setCurrentIndex(self.quality.findData(quality))
         self.quality.setToolTip("고화질일수록 렌더링이 느리고 파일이 커질 수 있습니다. 기존 영상은 재렌더링해야 적용됩니다.")
+        self.burn_captions = QCheckBox("쇼츠 발화 자막 영상에 삽입")
+        self.burn_captions.setChecked(settings.render.burn_captions)
+        self.burn_captions.setToolTip("끄면 새로 삽입하는 발화 자막만 숨깁니다. 상단 제목과 SRT 파일은 유지합니다. 원본 영상에 이미 입혀진 자막은 제거할 수 없습니다.")
+        self.caption_note = label("원본에 자막이 이미 있다면 중복 방지를 위해 위 옵션을 끄세요. 기존 영상은 재렌더링해야 적용됩니다.", "muted")
+        self.caption_note.setWordWrap(True)
         self.normalize = QCheckBox("렌더링 시 음량 정규화")
         self.normalize.setChecked(settings.render.normalize_audio)
         self.options = EditOptions(settings.edit)
@@ -557,6 +562,8 @@ class SettingsDialog(QDialog):
         form.addRow("강조 색", self.color_row(self.accent_color))
         form.addRow(self.review)
         form.addRow("출력 화질", self.quality)
+        form.addRow(self.burn_captions)
+        form.addRow(self.caption_note)
         form.addRow(self.normalize)
         form.addRow(self.options)
         self.error = label("", "error")
@@ -593,7 +600,7 @@ class SettingsDialog(QDialog):
                           "margin_bottom": self.margin.value(), "text_color": self.text_color.text().strip(),
                           "accent_color": self.accent_color.text().strip(),
                           "review_with_ollama": self.review.isChecked()},
-                "render": {"normalize_audio": self.normalize.isChecked(), "crf": crf, "preset": preset}, "edit": self.options.values()}
+                "render": {"normalize_audio": self.normalize.isChecked(), "burn_captions": self.burn_captions.isChecked(), "crf": crf, "preset": preset}, "edit": self.options.values()}
 
     def accept(self):
         values = self.values()
