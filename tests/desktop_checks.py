@@ -619,3 +619,61 @@ def test_quick_publish_respects_saved_defaults_and_confirmation(window, settings
     assert desktop.StudioWindow.quick_publish_choice(window, post, channel) == "cancel"
     monkeypatch.setattr(QMessageBox, "question", lambda *args: QMessageBox.StandardButton.Yes)
     assert desktop.StudioWindow.quick_publish_choice(window, post, channel) == "upload"
+
+
+def test_manual_srt_batch_links_and_status(window, tmp_path, monkeypatch):
+    from PySide6.QtWidgets import QFileDialog
+    a = tmp_path / "야구.mp4"
+    b = tmp_path / "축구.mp4"
+    auto = a.with_suffix(".srt")
+    for path in (a, b, auto):
+        path.touch()
+    other = tmp_path / "별도 자막.SRT"
+    other.touch()
+    window.enqueue([auto, a, b])
+    assert list(window.queue) == [a, b]
+    assert window.srt_links[a] == auto
+    assert "수동 SRT" in window.queue[a].text()
+    assert "SRT 없음" in window.queue[b].text()
+    window.queue_view.setCurrentItem(window.queue[b])
+    monkeypatch.setattr(QFileDialog, "getOpenFileName", lambda *args: (str(other), "SRT"))
+    window.srt_button.click()
+    assert window.srt_links[b] == other and str(other) in window.srt_status.toolTip()
+    window.srt_unlink_button.click()
+    assert window.srt_links[b] == "whisper"
+    assert "Whisper 사용" in window.queue[b].text()
+    window.srt_reset_button.click()
+    assert b not in window.srt_links
+    window.queue_view.setCurrentItem(window.queue[a])
+    window.srt_reset_button.click()
+    assert a not in window.srt_links and "자동 SRT" in window.queue[a].text()
+    window.srt_unlink_button.click()
+    assert window.srt_links[a] == "whisper"
+    window.queue_view.setCurrentItem(window.queue[b])
+    window.srt_button.click()
+    calls = []
+    def fake_pipeline(_settings, progress):
+        def run(path, *, srt_override=None):
+            calls.append((path, srt_override))
+            return {"status": "no_highlights"}
+        return SimpleNamespace(run=run)
+    monkeypatch.setattr(desktop, "build_pipeline", fake_pipeline)
+    window.start_button.click()
+    until(lambda: window.task is None)
+    assert calls == [(a, "whisper"), (b, other)]
+    assert auto.exists() and other.exists()
+    window.queue_view.setCurrentItem(window.queue[b])
+    window.srt_reset_button.click()
+    assert b in window.pending()
+    # Ambiguous filenames should not override a previous explicit choice.
+    third = tmp_path / "다른 폴더"
+    third.mkdir()
+    same = third / "축구.srt"
+    same.touch()
+    another = tmp_path / "또 다른 폴더"
+    another.mkdir()
+    same2 = another / "축구.srt"
+    same2.touch()
+    window.enqueue([same, same2])
+    assert b not in window.srt_links
+    assert "자동 연결하지 못한 SRT" in window.status.text()
