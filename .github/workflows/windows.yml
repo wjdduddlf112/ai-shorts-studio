@@ -64,3 +64,34 @@ jobs:
             dist/*.sha256
             windows-proof/*
           if-no-files-found: error
+
+  release_v070:
+    # One-time release, only from the explicitly titled main merge commit, after Windows tests.
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && startsWith(github.event.head_commit.message, 'Release v0.7.0')
+    needs: windows
+    runs-on: windows-2022
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-release
+          path: release-files
+      - name: Verify and publish installer
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $exe = @(Get-ChildItem -Path release-files -Recurse -File -Filter 'AI-Shorts-Studio-0.7.0-win-x64.exe')
+          $hash = @(Get-ChildItem -Path release-files -Recurse -File -Filter 'AI-Shorts-Studio-0.7.0-win-x64.exe.sha256')
+          if ($exe.Count -ne 1 -or $hash.Count -ne 1) { throw 'Expected exactly one versioned installer and checksum.' }
+          $expected = ((Get-Content -LiteralPath $hash[0].FullName -Raw).Trim() -split '\s+')[0]
+          $actual = (Get-FileHash -LiteralPath $exe[0].FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($actual -ne $expected) { throw 'Installer checksum mismatch.' }
+          # Never overwrite an existing release or its assets.
+          gh release view v0.7.0 --json tagName
+          if ($LASTEXITCODE -eq 0) { throw 'v0.7.0 already exists; refusing to overwrite.' }
+          gh release create v0.7.0 $exe[0].FullName $hash[0].FullName --target $env:GITHUB_SHA --title 'AI Shorts Studio v0.7.0' --notes 'Integrated Windows x64 update: high-quality rendering and 1440p, external SRT management, contextual titles, and guided/quick YouTube publishing. Existing installation data is preserved. See CHANGELOG.md for details. Installer is unsigned; verify the accompanying SHA-256.'
+          if ($LASTEXITCODE -ne 0) { throw 'Release creation failed.' }
