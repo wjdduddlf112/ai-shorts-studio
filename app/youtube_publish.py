@@ -140,6 +140,26 @@ class Publisher:
         self.account = GoogleAccount(self.vault, self.transport)
         self.sleep = sleep
 
+    def clip_records(self, paths: list[Path], channel_id: str) -> dict:
+        """Read-only local status keyed by current file content; never expose session credentials."""
+        records = self.vault.read("uploads")
+        result = {}
+        for path in paths:
+            check()
+            try:
+                before = file_snapshot(path)
+                key = f"{channel_id}:{digest_file(path)}"
+                if file_snapshot(path) != before:
+                    continue
+            except OSError:
+                continue
+            record = records.get(key, {})
+            result[str(path)] = {"snapshot": before, "status": record.get("status", "none"),
+                                 "video_id": record.get("video_id"), "actual_privacy": record.get("actual_privacy"),
+                                 "actual_schedule": record.get("actual_schedule"),
+                                 "scheduled": record.get("scheduled")}
+        return result
+
     def history(self) -> list[dict]:
         records = self.vault.read("uploads")
         return [{key: record[key] for key in ("title", "channel", "privacy", "scheduled", "updated", "status", "video_id")}
