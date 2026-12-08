@@ -119,7 +119,21 @@ class StudioWindow(QMainWindow):
         self.folder_button = button("폴더 추가")
         self.url_button = button("YouTube URL 추가")
         self.channel_button = button("YouTube 채널")
-        self.publish_button = button("선택 쇼츠 게시")
+        self.publish_button = button("YouTube 업로드")
+        self.publish_button.setAccessibleName("YouTube 업로드")
+        self.publish_button.setMinimumSize(200, 46)
+        self.publish_button.setStyleSheet("""
+            QPushButton { background: #c62828; color: #ffffff; border: 1px solid #ef5350;
+                          border-radius: 8px; font-size: 15px; font-weight: 700; padding: 8px 16px;
+                          min-width: 166px; min-height: 30px; }
+            QPushButton:hover { background: #e53935; }
+            QPushButton:focus { border: 2px solid #ffffff; }
+            QPushButton:pressed { background: #a51f1f; }
+            QPushButton:disabled { background: #3d3035; color: #b5a5ac; border-color: #58454c; }
+        """)
+        self.publish_status = label("업로드할 쇼츠를 먼저 선택해 주세요.", "muted")
+        self.publish_status.setAccessibleName("YouTube 업로드 준비 상태")
+        self.publish_status.setWordWrap(True)
         self.start_button = button("AI 분석 시작", primary=True)
         self.start_button.setEnabled(False)
         self.watch_button = button("자동 처리")
@@ -224,7 +238,6 @@ class StudioWindow(QMainWindow):
         left_layout.addWidget(label("생성된 쇼츠", "title"))
         left_layout.addWidget(self.results)
         left_layout.addWidget(self.clips, 3)
-        left_layout.addWidget(self.publish_button)
         center, center_layout = panel("미리보기")
         center_layout.addWidget(self.selection_method)
         center_layout.addWidget(self.title_preview_button)
@@ -239,6 +252,15 @@ class StudioWindow(QMainWindow):
         panes.setStretchFactor(1, 2)
         panes.setStretchFactor(2, 2)
         area.addWidget(panes, 1)
+
+        posting_bar = QFrame()
+        posting_bar.setObjectName("footer")
+        posting_row = QHBoxLayout(posting_bar)
+        posting_row.setContentsMargins(13, 7, 13, 7)
+        posting_row.addWidget(label("YouTube 게시", "title"))
+        posting_row.addWidget(self.publish_status, 1)
+        posting_row.addWidget(self.publish_button)
+        area.addWidget(posting_bar)
 
         footer = QFrame()
         footer.setObjectName("footer")
@@ -331,18 +353,53 @@ class StudioWindow(QMainWindow):
         captions = " ".join(line for line in lines if line.strip() and not line.isdecimal() and " --> " not in line)
         return metadata_for(title, summary, captions, settings)
 
-    def prepare_publish(self):
+    def publish_readiness(self):
+        """Local preflight only: do not refresh OAuth or hash video files in the UI."""
+        if self.task:
+            return ["현재 다른 작업이 진행 중입니다."], None
         clip, directory = self.active, self.active_directory
-        if self.task or not clip or not directory:
-            return
+        if not clip or not directory:
+            return ["업로드할 쇼츠를 먼저 선택해 주세요."], None
+        problems = []
         if (clip.job, clip.stem) in self.drafts:
-            self.set_status("편집을 반영하려면 쇼츠를 재렌더링한 뒤 게시하세요.", True)
-            return
+            problems.append("편집을 반영하려면 쇼츠를 재렌더링한 뒤 게시하세요.")
+        path = directory / (clip.stem + ".mp4")
+        try:
+            if not path.is_file() or path.stat().st_size <= 0:
+                problems.append("렌더링된 MP4 파일이 없거나 비어 있습니다.")
+        except OSError:
+            problems.append("렌더링된 MP4 파일을 읽을 수 없습니다.")
+        channel = None
         try:
             channel = self.publisher.vault.read("account").get("channel")
-            if not channel:
-                self.set_status("YouTube 채널 메뉴에서 먼저 채널을 연결하세요.", True)
-                return
+            if not isinstance(channel, dict) or not channel.get("id"):
+                channel = None
+                problems.append("YouTube 채널 메뉴에서 먼저 채널을 연결하세요.")
+        except (OSError, ValueError):
+            problems.append("로컬 YouTube 연결 정보를 읽을 수 없습니다.")
+        return problems, channel
+
+    def update_publish_button(self):
+        problems, _ = self.publish_readiness()
+        ready = "게시 정보 확인 가능 · 인증과 게시 설정은 다음 단계에서 확인합니다."
+        detail = "\n".join(problems) if problems else ready
+        self.publish_button.setEnabled(self.task is None)
+        self.publish_button.setToolTip(detail)
+        self.publish_status.setToolTip(detail)
+        summary = problems[0] + (f" (외 {len(problems) - 1}건)" if len(problems) > 1 else "") if problems else ready
+        self.publish_status.setText(summary)
+        self.publish_status.setProperty("role", "muted" if problems else "info")
+        self.publish_status.style().unpolish(self.publish_status)
+        self.publish_status.style().polish(self.publish_status)
+
+    def prepare_publish(self):
+        problems, channel = self.publish_readiness()
+        self.update_publish_button()
+        if problems:
+            self.set_status(" · ".join(problems), True)
+            return
+        clip, directory = self.active, self.active_directory
+        try:
             edit = read_edit(clip, directory)
         except (OSError, ValueError) as exc:
             self.set_status(str(exc), True)
@@ -473,7 +530,7 @@ class StudioWindow(QMainWindow):
         self.brand_button.setEnabled(idle and not self.watch_button.isChecked())
         self.url_button.setEnabled(idle and not self.watch_button.isChecked())
         self.channel_button.setEnabled(idle and not self.watch_button.isChecked())
-        self.publish_button.setEnabled(idle and self.active is not None)
+        self.update_publish_button()
         self.editor.render_button.setEnabled(idle and self.active is not None and self.active.source.is_file())
 
     def launch(self, operation, on_result=None):
@@ -792,6 +849,7 @@ class StudioWindow(QMainWindow):
         else:
             self.drafts[key] = value
             self.editor.version.setText("저장되지 않은 편집")
+        self.update_publish_button()
 
     def load_captions(self):
         if not self.active:
