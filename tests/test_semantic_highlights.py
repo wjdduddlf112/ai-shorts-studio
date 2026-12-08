@@ -81,20 +81,18 @@ def test_srt_boundary_grouping_without_invented_word_times(settings, korean_tran
     assert transcript.model_dump() == before
 
 
-def test_content_focus_is_passed_to_ai(settings, korean_transcript):
-    from app.highlight import CONTENT_FOCUS, speech_units, options_for, model_review
-    from app.config import Highlights
+def test_ai_adapts_to_video_without_fixed_genre(settings, korean_transcript):
+    from app.highlight import speech_units, options_for, model_review
     units = speech_units(korean_transcript)
     opts = options_for(units, 0, len(units), settings.highlights)
     class Model:
         def select(self, model, prompt, schema, **kwargs):
-            assert f"Content focus: {CONTENT_FOCUS['baseball']}" in prompt
+            assert "infer the video's topic, format, intended audience and purpose" in prompt
+            assert "not required categories" in prompt
+            assert "Do not force an educational lesson" in prompt
+            assert "Content focus:" not in prompt
             return {"picks": []}
-    conf = Highlights(content_focus="baseball")
-    assert model_review(Model(), "local", units, 0, len(units), opts, conf) == []
-    assert Highlights().content_focus == "auto"
-    with pytest.raises(ValueError):
-        Highlights(content_focus="invalid")
+    assert model_review(Model(), "local", units, 0, len(units), opts, settings.highlights) == []
 
 
 def test_srt_conservative_connectives_and_questions():
