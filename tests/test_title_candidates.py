@@ -1,0 +1,46 @@
+import json
+from unittest.mock import Mock
+
+from app.title_candidates import title_candidates
+from app.validation import Highlight
+
+
+def selected():
+    return Highlight(start=0, end=30, title="기존 제목", summary="", reason="", score=80, method="rules")
+
+
+def test_rank_title_pairs_from_full_context(settings, korean_transcript):
+    evidence = korean_transcript.segments[0].text
+    candidates = [{"screen": screen, "publication": publication, "evidence": evidence,
+                   "scores": [9, interest, 8, 9]} for screen, publication, interest in [
+        ("작은 습관의 힘", "작은 습관을 반복하기 쉽게 만드는 방법", 7),
+        ("습관은 왜 작아야 할까", "작은 습관이 중요한 이유와 반복의 원리", 10),
+        ("반복을 만드는 습관", "반복하기 쉬운 습관을 설계하는 방법", 6),
+        ("매일 실천하는 법", "부담을 낮추고 매일 실천하는 습관 만들기", 5),
+        ("습관의 핵심은 반복", "꾸준히 반복할 수 있는 작은 습관의 핵심", 8),
+    ]]
+    client = Mock()
+    client.select.return_value = {"candidates": candidates}
+    result = title_candidates(korean_transcript, selected(), settings, "qwen", llm=client)
+    assert result["method"] == "ollama" and len(result["candidates"]) == 5
+    assert result["candidates"][0]["screen"] == "습관은 왜 작아야 할까"
+    prompt = json.loads(client.select.call_args.args[1])
+    assert prompt["clip_transcript"] == [s.text for s in korean_transcript.segments]
+
+
+def test_unsupported_titles_fall_back_without_inventing_claims(settings, korean_transcript):
+    client = Mock()
+    client.select.return_value = {"candidates": [
+        {"screen": f"성공률 {i}%", "publication": f"성공률 {i}% 보장", "evidence": "없는 근거",
+         "scores": [10, 10, 10, 10]} for i in range(5)]}
+    result = title_candidates(korean_transcript, selected(), settings, "qwen", llm=client)
+    assert result["method"] == "rules" and result["fallback_reason"]
+    assert all(item["screen"] in [s.text for s in korean_transcript.segments] for item in result["candidates"])
+    assert all(item["score"] is None for item in result["candidates"])
+
+
+def test_rules_do_not_contact_ollama(settings, korean_transcript):
+    client = Mock()
+    result = title_candidates(korean_transcript, selected(), settings, "qwen", llm=client, use_ai=False)
+    assert result["method"] == "rules"
+    client.select.assert_not_called()

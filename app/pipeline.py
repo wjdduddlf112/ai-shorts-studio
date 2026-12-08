@@ -25,12 +25,13 @@ from app.subtitle import cues_for, cues_from_tokens, font_name, line_capacity, t
 from app.subtitle_review import review_subtitles
 from app.transcription import Transcriber, model_identity
 from app.timeline import editing_plan
+from app.title_candidates import title_candidates
 from app.validation import (
     VIDEO_SUFFIXES, digest_file, file_lock, file_snapshot, json_read, json_write, safe_stem,
 )
 
 LOGGER = logging.getLogger(__name__)
-PIPELINE_VERSION = 8
+PIPELINE_VERSION = 9
 Progress = Callable[[int, str], None]
 
 
@@ -225,6 +226,15 @@ class Pipeline:
         report["subtitle_font"] = family
         for index, clip in enumerate(clips, 1):
             name = f"short_{index:02}"
+            self._update(56 + int(40 * (index - 1) / len(clips)), "titles")
+            model = ollama_profile(self.settings, self.hw)
+            titles = title_candidates(reviewed, clip, self.settings,
+                                      model if model in self.hw.ollama_models else None,
+                                      use_ai=self.settings.highlights.mode == "auto")
+            json_write(target / f"{name}.titles.json", titles)
+            if titles["candidates"]:
+                best = titles["candidates"][0]
+                clip.title, clip.publication_title = best["screen"], best["publication"]
             self._update(57 + int(40 * (index - 1) / len(clips)), "layout")
             plan = choose(source, info, clip.start, clip.end, self.settings.layout)
             clip.layout = plan.mode
@@ -251,8 +261,9 @@ class Pipeline:
             metadata = render(source, info, clip, plan, target, name, self.settings,
                               progress=encoding if self.progress else None, timeline=timeline, branding=branding)
             report["clips"].append({
-                "title": clip.title, "summary": clip.summary, "start": clip.start, "end": clip.end, "duration": branding.duration,
-                "files": [name + suffix for suffix in (".mp4", ".srt", ".ass", ".source.json")],
+                "title": clip.title, "publication_title": clip.publication_title, "title_method": titles["method"],
+                "title_fallback_reason": titles["fallback_reason"], "summary": clip.summary, "start": clip.start, "end": clip.end, "duration": branding.duration,
+                "files": [name + suffix for suffix in (".mp4", ".srt", ".ass", ".source.json", ".titles.json")],
                 "subtitle_cues": count, "layout": plan.mode, "layout_reason": plan.reason,
                 "timeline": timeline.data(),
                 "verified_output": metadata,

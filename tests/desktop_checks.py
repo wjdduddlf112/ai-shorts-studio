@@ -479,3 +479,20 @@ def test_title_preview_reacts_without_rerendering(window, settings, tmp_path, fi
     until(lambda: not window.title_preview.pixmap.isNull()
           and window.title_preview.pixmap.toImage() != previous, timeout=10000)
     assert not window.active.versions.exists()
+
+
+def test_title_candidate_selection_uses_saved_data(window, settings, tmp_path, film, korean_transcript, monkeypatch):
+    from app.validation import json_write
+    from PySide6.QtWidgets import QInputDialog
+    _, job = put_job(settings, tmp_path, film, korean_transcript)
+    window.refresh_results()
+    clip = window.active
+    path = job / f"{clip.stem}.titles.json"
+    json_write(path, {"start": window.editor.start.value(), "end": window.editor.end.value(),
+                      "method": "ollama", "fallback_reason": None,
+                      "candidates": [{"screen": "새 화면 제목", "publication": "새 게시 제목", "evidence": "근거"}]})
+    monkeypatch.setattr(QInputDialog, "getItem", lambda *args: (args[3][0], True))
+    window.title_candidates_button.click()
+    assert window.editor.title.text() == "새 화면 제목"
+    assert window.editor.publication_title.text() == "새 게시 제목"
+    assert window.task is None and (clip.job, clip.stem) in window.drafts
