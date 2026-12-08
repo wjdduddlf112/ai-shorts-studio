@@ -18,6 +18,7 @@ CASES = [
     "test_edited_caption_keeps_words_when_reflowing",
     "test_youtube_upload_button_and_local_readiness",
     "test_clip_upload_state_and_studio_shortcut",
+    "test_in_app_update_check_and_confirmed_download",
     "test_upload_resolution_actions_and_remote_preflight",
     "test_quick_publish_respects_saved_defaults_and_confirmation",
     "test_youtube_dialogs_require_consent_and_audience",
