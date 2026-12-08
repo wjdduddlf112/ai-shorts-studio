@@ -16,7 +16,6 @@ class Cancellation:
     def __init__(self):
         self.event = Event()
         self.lock = Lock()
-        self.interrupts = set()
 
     @property
     def requested(self):
@@ -25,12 +24,6 @@ class Cancellation:
     def request(self):
         with self.lock:
             self.event.set()
-            callbacks = tuple(self.interrupts)
-        for callback in callbacks:
-            try:
-                callback()
-            except OSError:
-                pass
 
     def check(self):
         if self.requested:
@@ -43,17 +36,6 @@ class Cancellation:
             yield
         finally:
             current.reset(marker)
-
-    @contextmanager
-    def interrupt(self, callback):
-        with self.lock:
-            self.check()
-            self.interrupts.add(callback)
-        try:
-            yield
-        finally:
-            with self.lock:
-                self.interrupts.discard(callback)
 
 
 def check():

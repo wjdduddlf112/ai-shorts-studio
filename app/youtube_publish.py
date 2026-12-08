@@ -9,7 +9,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
-from app.cancel import check
+from app.cancel import Cancelled, check
 from app.config import Settings
 from app.highlight import keywords
 from app.local_llm import Ollama, OllamaError
@@ -118,7 +118,7 @@ class Publisher:
 
     def previous_post(self, path: Path, channel_id: str) -> Post | None:
         record = self.vault.read("uploads").get(f"{channel_id}:{digest_file(path)}", {})
-        if record.get("status") in ("uploading", "retry"):
+        if record.get("status") in ("uploading", "retry", "cancelled"):
             return Post.model_validate(record["post"])
         return None
 
@@ -159,9 +159,14 @@ class Publisher:
                 records[key] = record
                 self.vault.write("uploads", records)
 
+            record["status"] = "uploading"
             persist()
             try:
                 result = self._transfer(path, snapshot, record, headers, progress, persist)
+            except Cancelled:
+                record["status"] = "cancelled"
+                persist()
+                raise
             except (YouTubeError, OSError):
                 if record["status"] == "uploading":
                     record["status"] = "retry"

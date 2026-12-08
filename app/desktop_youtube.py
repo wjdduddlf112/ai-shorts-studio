@@ -90,7 +90,8 @@ class ChannelDialog(QDialog):
         form.addRow("자동 게시 시청 대상", self.audience)
         entries = QListWidget()
         entries.setAccessibleName("YouTube 게시 이력")
-        states = {"uploading": "업로드 중", "retry": "재시도 가능", "uncertain": "YouTube에서 확인 필요", "published": "업로드 완료"}
+        states = {"uploading": "업로드 중", "retry": "재시도 가능", "cancelled": "사용자 중단 · 재개 가능",
+                  "uncertain": "YouTube에서 확인 필요", "published": "업로드 완료"}
         for item in history:
             state = states.get(item["status"], item["status"])
             detail = [item["channel"], PRIVACY.get(item["privacy"], item["privacy"]), state, item["updated"]]

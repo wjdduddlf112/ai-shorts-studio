@@ -13,6 +13,8 @@ from urllib.request import urlopen
 
 import pytest
 
+from app.cancel import Cancellation, Cancelled
+
 from app.config import AutoEdit
 from app.layout import LayoutPlan
 from app.media import command, probe
@@ -246,3 +248,24 @@ def test_expired_session_after_final_chunk_does_not_reupload(tmp_path):
     with pytest.raises(YouTubeError, match="불확실"):
         publisher.publish(path, post, "channel", lambda *_: None)
     assert len(transport.calls) == previous
+
+
+def test_user_stopped_upload_resumes_without_creating_another_session(tmp_path, monkeypatch):
+    monkeypatch.setattr("app.youtube_publish.CHUNK", 4)
+    first = Reply(308, {"range": "bytes=0-3"}, {})
+    path, publisher, transport = publisher_fixture(tmp_path, iter([
+        first, first, Reply(308, {"range": "bytes=0-7"}, {}), Reply(201, {}, {"id": "abcdE123_-X"}),
+    ]))
+    signal = Cancellation()
+    post = Post(metadata=Metadata(title="다시 시작"), made_for_kids=False)
+
+    def stop_after_first_chunk(percent, _stage):
+        if percent > 0:
+            signal.request()
+
+    with signal.scope(), pytest.raises(Cancelled):
+        publisher.publish(path, post, "channel", stop_after_first_chunk)
+    assert publisher.history()[0]["status"] == "cancelled"
+    assert publisher.previous_post(path, "channel") == post
+    assert publisher.publish(path, post, "channel", lambda *_: None)["status"] == "published"
+    assert sum("uploadType=resumable" in call[1] for call in transport.calls) == 1
