@@ -32,13 +32,14 @@ from app.media import probe
 from app.youtube_auth import NetworkError, YouTubeError
 from app.validation import VIDEO_SUFFIXES, Transcript, file_snapshot, json_read, json_write
 from app.watcher import Watcher
+from app.updater import installed_version, latest_release, download_installer
 from app.youtube_download import download
 from app.youtube_publish import Metadata, Post, Publisher, metadata_for, saved_post, apply_posting_template
 
 LOGGER = logging.getLogger(__name__)
 STAGES = {"inspect": "영상 확인", "transcribe": "AI 음성 분석", "external_srt": "외부 SRT 읽는 중", "review": "자막 검토", "highlight": "하이라이트 선정",
           "titles": "AI 제목 생성", "layout": "화면 구성", "render": "영상 렌더링", "done": "완료", "download": "YouTube 다운로드",
-          "download_merge": "영상·음성 합치는 중", "upload": "YouTube 업로드", "metadata": "게시 정보 작성"}
+          "download_merge": "영상·음성 합치는 중", "upload": "YouTube 업로드", "metadata": "게시 정보 작성", "update_download": "업데이트 설치 파일 다운로드"}
 RESULTS = {"completed": "완료", "no_highlights": "추천 구간 없음", "failed": "오류", "cancelled": "사용자 중단"}
 
 
@@ -153,6 +154,12 @@ class StudioWindow(QMainWindow):
         self.watch_button.setCheckable(True)
         self.watch_button.setToolTip("input 폴더에 복사가 끝난 영상을 자동으로 처리합니다.")
         self.settings_button = button("설정")
+        self.update_button = button("업데이트 확인")
+        try:
+            self.installed_version = installed_version(ROOT)
+        except (OSError, ValueError):
+            self.installed_version = None
+        self.update_button.setToolTip("현재 버전: " + (self.installed_version or "확인 불가"))
         self.brand_button = button("채널 브랜드")
         self.open_button = button("결과 폴더 열기")
         self.queue_view = QListWidget()
@@ -213,6 +220,7 @@ class StudioWindow(QMainWindow):
         self.start_button.clicked.connect(self.start_queue)
         self.watch_button.toggled.connect(self.toggle_watch)
         self.settings_button.clicked.connect(self.open_settings)
+        self.update_button.clicked.connect(self.check_for_updates)
         self.brand_button.clicked.connect(self.open_brand)
         self.open_button.clicked.connect(self.open_folder)
         self.results.currentIndexChanged.connect(self.load_clips)
@@ -241,7 +249,7 @@ class StudioWindow(QMainWindow):
         bar.setContentsMargins(20, 13, 20, 13)
         bar.addWidget(label("AI Shorts Studio", "appName"))
         bar.addStretch(1)
-        for widget in (self.watch_button, self.open_button, self.channel_button, self.brand_button, self.settings_button):
+        for widget in (self.watch_button, self.open_button, self.channel_button, self.brand_button, self.settings_button, self.update_button):
             bar.addWidget(widget)
         outer.addWidget(header)
 
@@ -902,6 +910,7 @@ class StudioWindow(QMainWindow):
         self.stop_button.setEnabled(not idle and not self.task.cancellation.requested and not self.confirming_stop)
         self.start_button.setEnabled(idle and not self.watch_button.isChecked() and bool(self.pending()))
         self.settings_button.setEnabled(idle and not self.watch_button.isChecked())
+        self.update_button.setEnabled(idle and not self.watch_button.isChecked())
         self.brand_button.setEnabled(idle and not self.watch_button.isChecked())
         self.url_button.setEnabled(idle and not self.watch_button.isChecked())
         self.channel_button.setEnabled(idle and not self.watch_button.isChecked())
@@ -1344,6 +1353,47 @@ class StudioWindow(QMainWindow):
                 self.set_status(f"폴더를 열 수 없습니다. {path}", True)
         except OSError as exc:
             self.set_status(str(exc), True)
+
+    def check_for_updates(self):
+        if self.task or self.watch_button.isChecked():
+            return
+        if self.installed_version is None:
+            self.set_status("설치 버전을 확인할 수 없습니다. 설치 폴더를 확인하세요.", True)
+            return
+        self.set_status(f"최신 버전 확인 중 · 현재 {self.installed_version}")
+        def finish(release):
+            if release is None:
+                self.set_status(f"최신 버전을 사용 중입니다 · {self.installed_version}")
+                return
+            dialog = QMessageBox(self)
+            dialog.setWindowTitle("신규 업데이트")
+            dialog.setText(f"현재 {self.installed_version} → 최신 {release.version}")
+            dialog.setInformativeText("설치 파일을 내려받고 SHA-256을 검증합니다. 설치는 앱을 종료한 후 직접 실행하세요. 설치 파일은 코드 서명되지 않았습니다.")
+            download = dialog.addButton("설치 파일 다운로드", QMessageBox.ButtonRole.AcceptRole)
+            notes = dialog.addButton("릴리스 보기", QMessageBox.ButtonRole.ActionRole)
+            cancel = dialog.addButton("취소", QMessageBox.ButtonRole.RejectRole)
+            dialog.setDefaultButton(cancel)
+            try:
+                dialog.exec()
+                chosen = dialog.clickedButton()
+            finally:
+                dialog.deleteLater()
+            if chosen is notes:
+                QDesktopServices.openUrl(QUrl(release.page))
+            elif chosen is download:
+                folder = QFileDialog.getExistingDirectory(self, "설치 파일 저장 폴더", str(Path.home() / "Downloads"))
+                if folder and not self.task and not self.watch_button.isChecked():
+                    self.set_status("설치 파일 다운로드 및 SHA-256 검증 중")
+                    self.progress.setValue(0)
+                    def downloaded(path):
+                        self.set_status("업데이트 다운로드 및 SHA-256 검증 완료 · 앱 종료 후 설치하세요.")
+                        answer = QMessageBox.question(self, "다운로드 완료", f"{path.name} 검증 완료. 저장 폴더를 열까요?",
+                                                      QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                                                      QMessageBox.StandardButton.Yes)
+                        if answer == QMessageBox.StandardButton.Yes:
+                            QDesktopServices.openUrl(QUrl.fromLocalFile(str(path.parent)))
+                    self.launch(lambda task: download_installer(release, Path(folder), task.progress.emit), downloaded)
+        self.launch(lambda _: latest_release(self.installed_version), finish)
 
     def open_settings(self):
         dialog = SettingsDialog(self.settings, self)
