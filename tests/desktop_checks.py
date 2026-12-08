@@ -823,3 +823,36 @@ def test_individual_caption_visibility_preserves_srt_and_other_clips(window, set
     assert editor.edit().burn_captions is True
     window.clips.setCurrentRow(0)
     assert editor.caption_display.currentData() == "off"
+
+
+def test_candidate_review_dialog_selection_and_worker_handoff(window, tmp_path, monkeypatch):
+    from app.validation import Highlight
+    candidates = tuple(Highlight(start=i * 20, end=i * 20 + 20, title=f"후보 {i}",
+                                 summary=f"대본 {i}", reason="테스트", score=80, method="rules")
+                       for i in range(3))
+    request = desktop.CandidateRequest(tmp_path / "source.mp4", candidates, (0,), 2)
+    dialog = desktop.CandidateDialog(request, window)
+    assert dialog.selected_indices() == [0]
+    dialog.checks[1].setChecked(True)
+    assert dialog.proceed.isEnabled()
+    dialog.checks[2].setChecked(True)
+    assert not dialog.proceed.isEnabled()
+    dialog.checks[0].setChecked(False)
+    assert dialog.selected_indices() == [1, 2]
+    assert dialog.proceed.isEnabled()
+    dialog.deleteLater()
+    completed = []
+    def choose(dialog):
+        dialog.checks[0].setChecked(False)
+        dialog.checks[2].setChecked(True)
+        return 1
+    monkeypatch.setattr(desktop.CandidateDialog, "exec", choose)
+    window.launch(lambda task: task.choose_candidates(request.source, candidates, (0,), 2),
+                  completed.append)
+    until(lambda: window.task is None and bool(completed))
+    assert completed == [[2]]
+    monkeypatch.setattr(desktop.CandidateDialog, "exec", lambda _: 0)
+    window.launch(lambda task: task.choose_candidates(request.source, candidates, (0,), 2),
+                  completed.append)
+    until(lambda: window.task is None and len(completed) == 2)
+    assert completed[-1] is None
