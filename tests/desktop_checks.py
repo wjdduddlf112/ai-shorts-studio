@@ -347,7 +347,9 @@ def test_youtube_upload_button_and_local_readiness(window, settings, tmp_path, f
     assert len(launches) == 1 and callable(launches[0][1])
 
 
-def test_youtube_dialogs_require_consent_and_audience(window):
+def test_youtube_dialogs_require_consent_and_audience(window, monkeypatch):
+    from PySide6.QtWidgets import QMessageBox
+    monkeypatch.setattr(QMessageBox, "question", lambda *args: QMessageBox.StandardButton.Yes)
     assert window.posting.get("enabled") is not True
     download = DownloadDialog(window)
     publish = PublishDialog(Metadata(title="검증용 쇼츠"), "검증 초안", {"title": "검증 채널"}, window)
