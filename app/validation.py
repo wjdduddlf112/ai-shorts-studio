@@ -54,6 +54,7 @@ class Transcript(BaseModel):
     device: str
     compute_type: str
     cuda_fallback_reason: str | None = None
+    timing_source: Literal["whisper_words", "srt_segments"] = "whisper_words"
     source_duration: float = Field(gt=0)
     duration_after_vad: float | None = Field(default=None, ge=0)
     segments: list[Segment]
