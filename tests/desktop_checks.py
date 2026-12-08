@@ -561,3 +561,61 @@ def test_upload_resolution_actions_and_remote_preflight(window, settings, tmp_pa
     monkeypatch.setattr(window, "publishing_metadata", lambda *args: (Metadata(title="테스트"), "초안"))
     assert work(task)[0].title == "테스트"
     assert len(launches) == 1
+
+
+def test_quick_publish_respects_saved_defaults_and_confirmation(window, settings, tmp_path, film, korean_transcript, monkeypatch):
+    from PySide6.QtWidgets import QMessageBox
+    from app.desktop_youtube import ChannelDialog
+    from app.youtube_publish import Post
+    channel = {"id": "UC-test", "title": "테스트 채널"}
+    prefs = {"enabled": False, "channel_id": channel["id"], "privacy": "private",
+             "made_for_kids": False, "description_template": "{description} / 채널 소개", "hashtags": ["#야구"]}
+    dialog = ChannelDialog(channel, prefs, [], window)
+    assert not dialog.auto.isChecked()
+    assert dialog.values() == prefs
+    dialog.deleteLater()
+    monkeypatch.setattr(window.publisher.vault, "read", lambda name: {"channel": channel} if name == "account" else {})
+    _, job = put_job(settings, tmp_path, film, korean_transcript)
+    window.refresh_results()
+    window.save_posting(prefs)
+    launches = []
+    monkeypatch.setattr(window, "launch", lambda work, on_result=None: launches.append((work, on_result)))
+    monkeypatch.setattr(window.publisher, "upload_record", lambda *args: {})
+    monkeypatch.setattr(window.publisher, "previous_post", lambda *args: None)
+    monkeypatch.setattr(window.publisher.account, "access", lambda *args: "mock-token")
+    monkeypatch.setattr(window, "publishing_metadata", lambda *args: (Metadata(title="테스트", description="설명"), "초안"))
+    task = SimpleNamespace(progress=SimpleNamespace(emit=lambda *args: None))
+    window.publish_button.click()
+    work, confirm = launches[0]
+    result = work(task)
+    assert result[0].description == "설명 / 채널 소개" and result[0].hashtags == ["야구"]
+    calls = []
+    def choose(post, channel):
+        calls.append(post)
+        return "cancel"
+    monkeypatch.setattr(window, "quick_publish_choice", choose)
+    confirm(result)
+    assert len(launches) == 1 and len(calls) == 1
+    assert calls[0].privacy == "private" and not calls[0].made_for_kids
+    monkeypatch.setattr(window, "quick_publish_choice", lambda *args: "upload")
+    confirm(result)
+    assert len(launches) == 2
+    # Only the explicit confirmation schedules a publisher worker.
+    published = []
+    monkeypatch.setattr(window.publisher, "publish", lambda *args: published.append(args[1]))
+    launches[-1][0](task)
+    assert published[0] == calls[0]
+
+    # Public quick upload needs a second explicit confirmation; denial cancels it.
+    post = Post(metadata=Metadata(title="공개 테스트"), privacy="public", made_for_kids=False)
+    selected = {}
+    def execute(dialog):
+        selected["button"] = next(button for button in dialog.buttons() if button.text() == "바로 업로드")
+        assert "공개 범위: 공개" in dialog.informativeText()
+        return 0
+    monkeypatch.setattr(QMessageBox, "exec", execute)
+    monkeypatch.setattr(QMessageBox, "clickedButton", lambda dialog: selected["button"])
+    monkeypatch.setattr(QMessageBox, "question", lambda *args: QMessageBox.StandardButton.No)
+    assert desktop.StudioWindow.quick_publish_choice(window, post, channel) == "cancel"
+    monkeypatch.setattr(QMessageBox, "question", lambda *args: QMessageBox.StandardButton.Yes)
+    assert desktop.StudioWindow.quick_publish_choice(window, post, channel) == "upload"
