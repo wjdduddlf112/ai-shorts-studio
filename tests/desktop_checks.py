@@ -245,6 +245,7 @@ def test_preferences_preserve_existing_config_and_validate_colors(window, settin
         self.size.setValue(74)
         self.accent_color.setText("#88EECC")
         self.quality.setCurrentIndex(self.quality.findData("maximum"))
+        self.burn_captions.setChecked(False)
         self.accept()
         return self.result()
 
@@ -254,6 +255,7 @@ def test_preferences_preserve_existing_config_and_validate_colors(window, settin
     assert (saved.whisper.model, saved.whisper.device, saved.brand.font_size) == ("small", "cpu", 74)
     assert saved.brand.accent_color == "#88EECC" and saved.paths == settings.paths
     assert (saved.render.crf, saved.render.preset) == (16, "slow")
+    assert saved.render.burn_captions is False
     custom = SettingsDialog(settings)
     try:
         assert custom.quality.currentData() == "custom"
