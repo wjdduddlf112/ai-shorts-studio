@@ -70,9 +70,9 @@ class Post(BaseModel):
         return {"snippet": {"title": draft.title, "description": description, "categoryId": "22"}, "status": status}
 
 
-def saved_post(metadata: Metadata, preferences: dict, channel_id: str) -> Post | None:
+def saved_post(metadata: Metadata, preferences: dict, channel_id: str | None) -> Post | None:
     """Manual quick publish defaults must belong to the connected channel."""
-    if (preferences.get("channel_id") != channel_id
+    if (not channel_id or preferences.get("channel_id") != channel_id
             or type(preferences.get("made_for_kids")) is not bool
             or preferences.get("privacy", "private") not in ("private", "unlisted", "public")):
         return None
