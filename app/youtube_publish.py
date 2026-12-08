@@ -70,6 +70,35 @@ class Post(BaseModel):
         return {"snippet": {"title": draft.title, "description": description, "categoryId": "22"}, "status": status}
 
 
+def saved_post(metadata: Metadata, preferences: dict, channel_id: str | None) -> Post | None:
+    """Manual quick publish defaults must belong to the connected channel."""
+    if (not channel_id or preferences.get("channel_id") != channel_id
+            or type(preferences.get("made_for_kids")) is not bool
+            or preferences.get("privacy", "private") not in ("private", "unlisted", "public")):
+        return None
+    post = Post(metadata=metadata, privacy=preferences.get("privacy", "private"),
+                made_for_kids=preferences["made_for_kids"])
+    post.payload()
+    return post
+
+
+def apply_posting_template(metadata: Metadata, preferences: dict) -> Metadata:
+    """Literal templates: unknown braces are not evaluated."""
+    template = preferences.get("description_template", "")
+    extra = preferences.get("hashtags", [])
+    if not isinstance(template, str) or not isinstance(extra, list) or not all(isinstance(tag, str) for tag in extra):
+        raise ValueError("저장된 게시 템플릿을 확인하세요.")
+    description = re.sub(r"\{(title|description)\}",
+                         lambda match: metadata.title if match[1] == "title" else metadata.description,
+                         template) if template.strip() else metadata.description
+    tags = list(dict.fromkeys(tag.strip().lstrip("#") for tag in [*extra, *metadata.hashtags] if tag.strip().lstrip("#")))
+    if len(extra) > 10:
+        raise ValueError("기본 해시태그는 10개 이하로 저장하세요.")
+    result = Metadata(title=metadata.title, description=description, hashtags=tags[:10])
+    Post(metadata=result, made_for_kids=False).payload()
+    return result
+
+
 def metadata_for(title: str, summary: str, captions: str, settings: Settings) -> tuple[Metadata, str]:
     clean = str.maketrans({"<": "", ">": "", "\0": ""})
     title = " ".join(title.translate(clean).split())[:100] or "AI Shorts Studio 영상"
