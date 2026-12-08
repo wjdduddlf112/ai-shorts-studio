@@ -53,6 +53,7 @@ class Edit(BaseModel):
     title_mode: TitleMode | None = None
     title_duration: float | None = Field(None, ge=1, le=180)
     publication_title: str = Field("", max_length=100)
+    burn_captions: bool | None = None  # None inherits the common render setting.
     captions: list[Caption]
     options: AutoEdit = Field(default_factory=lambda: AutoEdit(intensity="off", speed=1))
 
@@ -225,6 +226,8 @@ def _render_edit(clip: Clip, edit: Edit, settings: Settings, progress: Progress 
         raise ValueError(f"종료 시각은 원본 길이 {info.duration:.3f}초 이내여야 합니다.")
     settings = settings.model_copy(deep=True)
     settings.layout.mode = edit.layout
+    if edit.burn_captions is not None:
+        settings.render.burn_captions = edit.burn_captions
     settings.brand = title_design(settings.brand, edit.title_mode, edit.title_duration, edit.show_title)
     family = font_name(settings.brand)
     if not family:
@@ -260,6 +263,7 @@ def _render_edit(clip: Clip, edit: Edit, settings: Settings, progress: Progress 
                 "source": str(clip.source), "source_sha256": clip.source_hash, "subtitle_cues": count,
                 "clip": highlight.model_dump(mode="json"), "layout_reason": plan.reason,
                 "timeline": timeline.data(),
+                "burn_captions": settings.render.burn_captions,
                 "verified_output": metadata,
             })
             if (generated / "fonts").exists():

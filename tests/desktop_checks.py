@@ -718,6 +718,42 @@ def test_clip_upload_state_and_studio_shortcut(window, settings, tmp_path, film,
     assert window.record_label({"status": "published"}) == "업로드 완료 · 공개 범위 확인 필요"
 
 
+def test_srt_links_restored_after_restart(window, tmp_path, monkeypatch):
+    from app.srt_preferences import KEY
+    a = tmp_path / "영상.mp4"
+    b = tmp_path / "다른 영상.mp4"
+    srt = tmp_path / "교정본.srt"
+    for path in (a, b, srt):
+        path.write_bytes(b"fixture")
+    window.enqueue([a, b])
+    assert window.set_srt_link(a, srt)
+    assert window.set_srt_link(b, "whisper")
+    store = QSettings(window.store.fileName(), QSettings.Format.IniFormat)
+    restored = desktop.StudioWindow(window.settings, store)
+    try:
+        restored.enqueue([a, b])
+        assert restored.srt_links == {a: srt, b: "whisper"}
+        assert "수동 SRT" in restored.queue[a].text()
+        assert "Whisper 사용" in restored.queue[b].text()
+        srt.unlink()
+        restored.mark_item(a, "대기")
+        assert "SRT 연결 오류" in restored.queue[a].text()
+        a.write_bytes(b"replacement video file")
+        restored.mark_item(a, "대기")
+        assert "SRT 연결 재확인 필요" in restored.queue[a].text()
+        monkeypatch.setattr(restored, "pending", lambda: [a])
+        monkeypatch.setattr(restored, "launch", lambda *_: pytest.fail("Stale link must block processing"))
+        restored.start_queue()
+        assert "다시 확인" in restored.status.text()
+        assert restored.set_srt_link(a, None)
+        assert restored.set_srt_link(b, None)
+        store.sync()
+        assert json.loads(store.value(KEY)) == {}
+    finally:
+        restored.close()
+        restored.deleteLater()
+
+
 def test_in_app_update_check_and_confirmed_download(window, tmp_path, monkeypatch):
     from PySide6.QtWidgets import QFileDialog, QMessageBox
     from app.updater import Release
@@ -749,3 +785,41 @@ def test_in_app_update_check_and_confirmed_download(window, tmp_path, monkeypatc
     until(lambda: window.task is None and bool(calls))
     assert calls == [(release, tmp_path)]
     assert "SHA-256 검증 완료" in window.status.text()
+
+
+def test_individual_caption_visibility_preserves_srt_and_other_clips(window, settings, tmp_path, film, korean_transcript):
+    from app.editing import read_edit
+    source, job = put_job(settings, tmp_path, film, korean_transcript)
+    settings.render.burn_captions = True
+    original = digest_file(job / "short_01.mp4")
+    original_second = digest_file(job / "short_02.mp4")
+    window.refresh_results()
+    editor = window.editor
+    assert editor.caption_display.currentData() == "inherit"
+    editor.caption_display.setCurrentIndex(editor.caption_display.findData("off"))
+    editor.title_mode.setCurrentIndex(editor.title_mode.findData("full"))
+    assert editor.edit().burn_captions is False
+    window.clips.setCurrentRow(1)
+    assert editor.caption_display.currentData() == "inherit"
+    window.clips.setCurrentRow(0)
+    assert editor.caption_display.currentData() == "off"
+    editor.render_button.click()
+    until(lambda: window.task is None, timeout=20000)
+    output = window.active_directory
+    assert output != job
+    assert json_read(output / "edit.json")["burn_captions"] is False
+    assert json_read(output / "report.json")["burn_captions"] is False
+    assert "기존 자막입니다." in (output / "short_01.srt").read_text(encoding="utf-8-sig")
+    ass = (output / "short_01.ass").read_text(encoding="utf-8-sig")
+    assert not any(",Caption," in line for line in ass.splitlines() if line.startswith("Dialogue:"))
+    assert any(",Title," in line for line in ass.splitlines() if line.startswith("Dialogue:"))
+    assert read_edit(window.active, output).burn_captions is False
+    assert settings.render.burn_captions is True
+    assert digest_file(job / "short_01.mp4") == original
+    assert digest_file(job / "short_02.mp4") == original_second
+    window.clips.setCurrentRow(1)
+    assert editor.caption_display.currentData() == "inherit"
+    editor.caption_display.setCurrentIndex(editor.caption_display.findData("on"))
+    assert editor.edit().burn_captions is True
+    window.clips.setCurrentRow(0)
+    assert editor.caption_display.currentData() == "off"

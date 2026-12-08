@@ -342,6 +342,11 @@ class Editor(QWidget):
         self.title_duration.setSuffix(" 초")
         self.title_duration.setValue(3)
         self.title_duration.setVisible(False)
+        self.caption_display = QComboBox()
+        self.caption_display.setAccessibleName("개별 쇼츠 발화 자막 표시")
+        for key, text in (("inherit", "공통 설정 사용"), ("on", "발화 자막 삽입"), ("off", "발화 자막 숨김")):
+            self.caption_display.addItem(text, key)
+        self.caption_display.setToolTip("이 쇼츠의 발화 자막만 변경합니다. 상단 타이틀과 SRT 파일은 유지됩니다. 원본에 이미 입혀진 자막은 제거할 수 없습니다. 재렌더링이 필요합니다.")
         self.options = EditOptions(AutoEdit(intensity="off", speed=1))
         self.cues = QTableWidget(0, 3)
         self.cues.setAccessibleName("자막 편집 표")
@@ -392,7 +397,10 @@ class Editor(QWidget):
         layout.addLayout(display)
         layout.addWidget(self.options)
         layout.addWidget(divider())
-        layout.addWidget(label("자막", "title"))
+        caption_header = QHBoxLayout()
+        caption_header.addWidget(label("자막", "title"))
+        caption_header.addWidget(self.caption_display, 1)
+        layout.addLayout(caption_header)
         layout.addWidget(label("원본 영상의 시각을 기준으로 편집합니다.", "muted"))
         layout.addWidget(self.cues, 1)
         actions = QHBoxLayout()
@@ -406,7 +414,7 @@ class Editor(QWidget):
 
         for signal in (self.title.textChanged, self.start.valueChanged, self.end.valueChanged,
                        self.mode.currentIndexChanged, self.title_mode.currentIndexChanged, self.title_duration.valueChanged,
-                       self.publication_title.textChanged, self.cues.itemChanged,
+                       self.publication_title.textChanged, self.caption_display.currentIndexChanged, self.cues.itemChanged,
                        self.options.changed):
             signal.connect(self._changed)
         self.title_mode.currentIndexChanged.connect(self.update_title_duration)
@@ -442,6 +450,8 @@ class Editor(QWidget):
             self.title_mode.setCurrentIndex(max(0, self.title_mode.findData(display)))
             self.title_duration.setValue(data.get("title_duration") or self.brand_title.title_duration)
             self.update_title_duration()
+            burn = data.get("burn_captions")
+            self.caption_display.setCurrentIndex(self.caption_display.findData("inherit" if burn is None else "on" if burn else "off"))
             self.options.populate(AutoEdit.model_validate(data.get("options", {"intensity": "off", "speed": 1})))
             self.load_rows(data["captions"])
         finally:
@@ -459,6 +469,7 @@ class Editor(QWidget):
             "layout": self.mode.currentData(), "title_mode": display,
             "title_duration": self.title_duration.value() if display == "timed" else None,
             "publication_title": self.publication_title.text().strip(),
+            "burn_captions": {"inherit": None, "on": True, "off": False}[self.caption_display.currentData()],
             "options": self.options.values(),
             "captions": [{key: self.cues.item(row, column).text() if self.cues.item(row, column) else ""
                           for column, key in enumerate(("start", "end", "text"))}
