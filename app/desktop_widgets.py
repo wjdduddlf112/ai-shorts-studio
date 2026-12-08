@@ -546,10 +546,10 @@ class SettingsDialog(QDialog):
         self.quality.setToolTip("고화질일수록 렌더링이 느리고 파일이 커질 수 있습니다. 기존 영상은 재렌더링해야 적용됩니다.")
         self.resolution = QComboBox()
         for width, height in ((1080, 1920), (1440, 2560)):
-            self.resolution.addItem(f"{width} × {height}", (width, height))
-        current_resolution = (settings.render.width, settings.render.height)
+            self.resolution.addItem(f"{width} × {height}", f"{width}x{height}")
+        current_resolution = f"{settings.render.width}x{settings.render.height}"
         if self.resolution.findData(current_resolution) < 0:
-            self.resolution.addItem(f"기존 사용자 설정 ({current_resolution[0]} × {current_resolution[1]})", current_resolution)
+            self.resolution.addItem(f"기존 사용자 설정 ({settings.render.width} × {settings.render.height})", current_resolution)
         self.resolution.setCurrentIndex(self.resolution.findData(current_resolution))
         self.resolution.setToolTip("1440p는 렌더링 시간과 파일 크기가 늘어날 수 있습니다. YouTube 재압축 후 화질 개선은 보장되지 않습니다. 기존 영상은 재렌더링해야 합니다.")
         self.burn_captions = QCheckBox("쇼츠 발화 자막 영상에 삽입")
@@ -603,7 +603,7 @@ class SettingsDialog(QDialog):
 
     def values(self) -> dict:
         crf, preset = RENDER_QUALITY.get(self.quality.currentData(), self.original_quality)
-        width, height = self.resolution.currentData()
+        width, height = map(int, self.resolution.currentData().split("x"))
         return {"whisper": {"model": self.model.currentText().strip(), "device": self.device.currentData()},
                 "highlights": {"ollama_model": self.ollama.text().strip()},
                 "brand": {"font_name": self.font.text().strip(), "font_size": self.size.value(),
