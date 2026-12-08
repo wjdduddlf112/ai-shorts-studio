@@ -27,6 +27,8 @@ INTRO = re.compile(r"^(안녕하십니까|안녕하세요|반갑습니다|구독
 INTRO_NAME = re.compile(r"^(?:저는\s+)?[가-힣]{2,5}(?:입니다|라고 합니다)[.!]?$")
 HOOK = re.compile(r"[?？]|이유|방법|핵심|차이|문제|예를 들|중요|사실|왜|어떻게")
 TAKEAWAY = re.compile(r"정리하면|결국|따라서|핵심은|결론|마지막으로|확인할 수|(?:하면|할수록).{2,24}(?:됩니다|있습니다)")
+SRT_CONTINUATION = re.compile(r"(?:[가-힣]+(?:지만|는데|은데|던데|니까|므로|이며|하면서|하고|되고|싶고|고자|도록))$")
+SRT_ENDING = re.compile(r"(?:[가-힣]*(?:잖아요|잖아|거예요|거야|거든요|거든|더라고요|더라|했어|됐어|있어|없어|않아|맞아|같아|좋아|보여|해요|야 해|돼요|돼|했죠|했지|있지|없지|있다|없다|않다|같다|좋다|많다|적다|크다|작다|높다|낮다|봤다|갔다|왔다|나왔다|알았다|보인다|나온다|바뀐다|늘어난다|줄어든다))$")
 TOKENS = re.compile(r"(?u)[^\W_]{2,}")
 STOP = {"그리고", "하지만", "그래서", "그런데", "있는", "하는", "것이", "있습니다", "합니다", "입니다",
         "대한", "때문에", "있도록", "정말", "이렇게", "이것은", "그것은", "합니다만", "에서",
@@ -38,6 +40,7 @@ class Unit:
     start: float
     end: float
     text: str
+    complete: bool | None = None
 
 
 @dataclass(frozen=True)
@@ -73,7 +76,43 @@ def closed_sentence(text: str) -> bool:
     return bool(TERMINAL.search(text) or KOREAN_ENDING.search(stem))
 
 
+def unit_closed(unit: Unit) -> bool:
+    return closed_sentence(unit.text) if unit.complete is None else unit.complete
+
+
+def srt_sentence_end(text: str) -> bool:
+    stem = text.rstrip(" \t.!?。？！'\"”’」』)")
+    if not stem or ELLIPSIS.search(text):
+        return False
+    # SubRip captions often omit punctuation or add it at display boundaries.
+    # Preserve actual cue times and reject conspicuous unfinished connectives.
+    if re.search(r"(?:습니까|입니까|합니까|됩니까|겠습니까)$", stem):
+        return True
+    if SRT_CONTINUATION.search(stem) or CONTINUATION.search(stem):
+        return False
+    return closed_sentence(text) or bool(SRT_ENDING.search(stem))
+
+
+def srt_speech_units(transcript: Transcript) -> list[Unit]:
+    units: list[Unit] = []
+    for segment in sorted(transcript.segments, key=lambda line: line.start):
+        check()
+        text = " ".join(segment.text.split())
+        if not text:
+            continue
+        part = Unit(segment.start, segment.end, text, srt_sentence_end(text))
+        if (units and not unit_closed(units[-1]) and part.start - units[-1].end <= 2.0
+                and part.end - units[-1].start <= 35):
+            previous = units.pop()
+            units.append(Unit(previous.start, part.end, previous.text + " " + part.text, part.complete))
+        else:
+            units.append(part)
+    return units
+
+
 def speech_units(transcript: Transcript) -> list[Unit]:
+    if transcript.timing_source == "srt_segments":
+        return srt_speech_units(transcript)
     fragments = []
     for segment in sorted(transcript.segments, key=lambda line: line.start):
         words = segment.words
@@ -118,7 +157,7 @@ def windows(units: list[Unit], max_seconds: float):
 
 def boundary(units: list[Unit], index: int) -> bool:
     unit = units[index]
-    if not closed_sentence(unit.text):
+    if not unit_closed(unit):
         return False
     if index == len(units) - 1:
         return True
@@ -243,21 +282,24 @@ def model_review(ollama: Ollama, model: str, units: list[Unit], start: int, end:
     if semantic:
         for opt in options:
             allowed.setdefault(opt.first, []).append(opt.last)
-    prompt = f"""Select 0 to {limits.max_clips} Korean educational shorts from the indexed transcript.
+    prompt = f"""Select 0 to {limits.max_clips} compelling standalone short-video excerpts from the indexed transcript.
 {"Discover the strongest excerpts yourself. Any first-last pair in allowed_ends is valid; rule_hints are optional suggestions, not the only choices." if semantic else "Choose only candidate IDs listed in rule_hints."}
-Use each excerpt's actual words. Prioritize a surprising but supported fact, original insight,
-well-reasoned counterargument, meaningful comparison, concrete example, or useful explanation.
-For sports, favor tactical or statistical reasoning rather than a generic player mention.
-For history, favor cause and consequence; for science, mechanisms; for film, interpretation
-supported by the speaker's explanation; for common beliefs, the claim and the counterargument.
-A keyword, question or catchy phrase alone is NOT enough. Prefer a compact setup, explanation,
-and satisfying payoff over an excerpt that merely has an interesting opening.
+First infer the video's topic, format, intended audience and purpose from the transcript and
+video outline, without assuming a fixed genre. Adapt what counts as a valuable moment to that content.
+For example, a useful explanation, revealing insight, surprising fact, moving personal story,
+memorable exchange, genuine humor, dramatic turn, or concrete demonstration can each be valuable.
+These are examples, not required categories. Choose the actual substance, not generic viral keywords.
+A clip should make sense to a new viewer and deliver an appropriate payoff for its format:
+an answer, insight, reaction, joke, emotional resolution, or completed demonstration.
+Use the original words and preserve their meaning. Do not force an educational lesson on
+entertainment, or manufacture controversy, emotion or claims not present in the transcript.
 Prefer {limits.preferred_min:g} to {limits.preferred_max:g} seconds, but keep needed context.
 Use neighboring lines and video outline only to understand meaning, never as missing evidence.
 Reject introductions, greetings, unsupported sensationalism, unresolved references and repetition.
 Keep the speaker's qualifications and intended meaning. Return no picks if nothing qualifies.
 Score each pick from 0 to 10 in this order: hook in first 3 seconds, standalone, completeness,
-information/insight, genuine audience interest, context preserved, concise.
+substantive value appropriate to the video's format (information, story, humor or other payoff),
+genuine audience interest, context preserved, concise.
 Select title_unit and 1 to 3 summary_units inside the selected excerpt.
 An id is first-last, using integer transcript indexes. Never invent timestamps or transcript text.
 Output example: {{"picks":[{{"id":"0-2","scores":[7,8,8,7,7,9,8],"title_unit":0,"summary_units":[0,2]}}]}}
@@ -376,6 +418,7 @@ def discover(transcript: Transcript, settings: Settings, hardware: Hardware) -> 
         rule_windows += 1
         collected.extend(result_for(units, option, None) for option in shortlist(options))
     return rank(collected, conf, units), {"model": model if used_ai else None, "fallback_reasons": problems,
+                                    "timing_source": transcript.timing_source,
                                     "mode": conf.mode, "local_review_ran": used_ai,
                                     "reviewed_windows": reviewed_windows, "rule_windows": rule_windows,
                                     "semantic_windows": semantic_windows, "shortlist_retries": shortlist_retries}
