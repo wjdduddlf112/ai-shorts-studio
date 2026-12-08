@@ -116,8 +116,12 @@ class Publisher:
         return [{key: record[key] for key in ("title", "channel", "privacy", "scheduled", "updated", "status", "video_id")}
                 for record in sorted(records.values(), key=lambda item: item["updated"], reverse=True)]
 
+    def upload_record(self, path: Path, channel_id: str) -> dict:
+        check()
+        return self.vault.read("uploads").get(f"{channel_id}:{digest_file(path)}", {})
+
     def previous_post(self, path: Path, channel_id: str) -> Post | None:
-        record = self.vault.read("uploads").get(f"{channel_id}:{digest_file(path)}", {})
+        record = self.upload_record(path, channel_id)
         if record.get("status") in ("uploading", "retry", "cancelled"):
             return Post.model_validate(record["post"])
         return None
