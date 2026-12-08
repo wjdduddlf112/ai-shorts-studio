@@ -538,6 +538,12 @@ class SettingsDialog(QDialog):
             self.device.addItem(title, key)
         self.device.setCurrentIndex(self.device.findData(settings.whisper.device))
         self.ollama = QLineEdit(settings.highlights.ollama_model)
+        self.content_focus = QComboBox()
+        self.content_focus.setAccessibleName("쇼츠 선정 콘텐츠 분야")
+        for key, title in (("auto", "자동 · 대본 주제에 맞춰 선정"), ("beliefs", "격언·통념"), ("history", "국가·역사"), ("science", "과학기술"), ("football", "축구"), ("baseball", "야구"), ("film", "영화")):
+            self.content_focus.addItem(title, key)
+        self.content_focus.setCurrentIndex(self.content_focus.findData(settings.highlights.content_focus))
+        self.content_focus.setToolTip("AI 구간 선정 시 분야별 가치 있는 발언을 우선합니다. 로컬 AI를 사용하지 못하면 일반 규칙 기반으로 선정합니다.")
         self.font = QLineEdit(settings.brand.font_name)
         self.size = QSpinBox()
         self.size.setRange(20, 120)
@@ -579,7 +585,7 @@ class SettingsDialog(QDialog):
         form = QFormLayout(self)
         form.setContentsMargins(20, 20, 20, 20)
         for title, widget in (("자막 입력", self.srt_mode), ("Whisper 모델", self.model), ("연산 장치", self.device),
-                              ("Ollama 모델", self.ollama), ("자막 글꼴", self.font),
+                              ("Ollama 모델", self.ollama), ("쇼츠 선정 분야", self.content_focus), ("자막 글꼴", self.font),
                               ("자막 크기", self.size), ("자막 하단 여백", self.margin)):
             form.addRow(title, widget)
         form.addRow("기본 색", self.color_row(self.text_color))
@@ -622,7 +628,7 @@ class SettingsDialog(QDialog):
         width, height = map(int, self.resolution.currentData().split("x"))
         return {"whisper": {"model": self.model.currentText().strip(), "device": self.device.currentData(),
                             "srt_mode": self.srt_mode.currentData()},
-                "highlights": {"ollama_model": self.ollama.text().strip()},
+                "highlights": {"ollama_model": self.ollama.text().strip(), "content_focus": self.content_focus.currentData()},
                 "brand": {"font_name": self.font.text().strip(), "font_size": self.size.value(),
                           "margin_bottom": self.margin.value(), "text_color": self.text_color.text().strip(),
                           "accent_color": self.accent_color.text().strip(),
