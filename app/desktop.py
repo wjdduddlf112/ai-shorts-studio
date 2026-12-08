@@ -31,7 +31,7 @@ from app.youtube_auth import NetworkError, YouTubeError
 from app.validation import VIDEO_SUFFIXES, Transcript, json_read, json_write
 from app.watcher import Watcher
 from app.youtube_download import download
-from app.youtube_publish import Post, Publisher, metadata_for
+from app.youtube_publish import Metadata, Post, Publisher, metadata_for, saved_post, apply_posting_template
 
 LOGGER = logging.getLogger(__name__)
 STAGES = {"inspect": "영상 확인", "transcribe": "AI 음성 분석", "review": "자막 검토", "highlight": "하이라이트 선정",
@@ -482,6 +482,7 @@ class StudioWindow(QMainWindow):
             return
         path = directory / (clip.stem + ".mp4")
         settings = self.settings.model_copy(deep=True)
+        preferences = self.posting.copy() if self.posting.get("channel_id") == channel["id"] else {}
         self.progress.setValue(0)
         self.set_status("YouTube 게시 정보 준비 중")
 
@@ -519,7 +520,11 @@ class StudioWindow(QMainWindow):
                 return previous.metadata, "이전 업로드 설정을 불러왔습니다.", previous
             draft, note = self.publishing_metadata(path, clip.highlight.title, clip.highlight.summary, settings)
             if edit.publication_title:
-                draft = draft.model_copy(update={"title": edit.publication_title})
+                draft = Metadata.model_validate(draft.model_dump() | {"title": edit.publication_title})
+            try:
+                draft = apply_posting_template(draft, preferences)
+            except ValueError as exc:
+                note += f" · 기본 게시 템플릿 오류: {exc}"
             return draft, note, None
 
         def confirm(result):
@@ -534,19 +539,63 @@ class StudioWindow(QMainWindow):
                 self.show_publish_issues(issues or [("channel", "연결된 채널이 변경되었습니다.")])
                 return
             metadata, note, previous = result
-            dialog = PublishDialog(metadata, f"{edit.title} · {note}", channel, self, previous)
+            post = None
             try:
-                if not dialog.exec():
+                quick = saved_post(metadata, preferences, channel["id"]) if previous is None else None
+            except ValueError:
+                quick = None
+            if quick is not None and "기본 게시 템플릿 오류" not in note:
+                choice = self.quick_publish_choice(quick, channel)
+                if choice == "cancel":
                     self.set_status("YouTube 게시를 취소했습니다.")
                     return
-                post = dialog.result_post
-            finally:
-                dialog.deleteLater()
+                if choice == "upload":
+                    post = quick
+            if post is None:
+                dialog = PublishDialog(metadata, f"{edit.title} · {note}", channel, self, previous,
+                                       preferences=preferences)
+                try:
+                    if not dialog.exec():
+                        self.set_status("YouTube 게시를 취소했습니다.")
+                        return
+                    post = dialog.result_post
+                finally:
+                    dialog.deleteLater()
+            if post is None:
+                return
             self.progress.setValue(0)
             self.launch(lambda task: self.publisher.publish(path, post, channel["id"], task.progress.emit),
                         lambda receipt: self.set_status(self.youtube_receipt(receipt)))
 
         self.launch(work, confirm)
+
+    def quick_publish_choice(self, post: Post, channel: dict) -> str:
+        dialog = QMessageBox(self)
+        dialog.setWindowTitle("업로드 준비 완료")
+        dialog.setText("저장한 게시 설정으로 업로드할까요?")
+        audience = "아동용 콘텐츠" if post.made_for_kids else "아동용 콘텐츠 아님"
+        dialog.setInformativeText(f"채널: {channel['title']}\n제목: {post.metadata.title}\n"
+                                  f"공개 범위: {PRIVACY[post.privacy]}\n시청 대상: {audience}\n"
+                                  "예약 게시: 없음")
+        dialog.setDetailedText(post.payload()["snippet"]["description"])
+        upload = dialog.addButton("바로 업로드", QMessageBox.ButtonRole.AcceptRole)
+        edit = dialog.addButton("게시 정보 수정", QMessageBox.ButtonRole.ActionRole)
+        cancel = dialog.addButton("취소", QMessageBox.ButtonRole.RejectRole)
+        dialog.setDefaultButton(cancel)
+        dialog.setEscapeButton(cancel)
+        try:
+            dialog.exec()
+            clicked = dialog.clickedButton()
+            if clicked is upload:
+                if post.privacy != "private" and QMessageBox.question(
+                        self, "공개 범위 확인", f"{channel['title']} 채널에 {PRIVACY[post.privacy]} 상태로 게시할까요?",
+                        QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                        QMessageBox.StandardButton.No) != QMessageBox.StandardButton.Yes:
+                    return "cancel"
+                return "upload"
+            return "edit" if clicked is edit else "cancel"
+        finally:
+            dialog.deleteLater()
 
     @staticmethod
     def youtube_receipt(receipt):
@@ -583,6 +632,7 @@ class StudioWindow(QMainWindow):
                     metadata, _ = self.publishing_metadata(path, clip["title"], clip.get("summary", ""), settings)
                     if clip.get("publication_title"):
                         metadata = metadata.model_copy(update={"title": clip["publication_title"]})
+                    metadata = apply_posting_template(metadata, posting)
                     post = Post(metadata=metadata, privacy=posting.get("privacy", "private"),
                                 made_for_kids=posting["made_for_kids"])
                 receipt = self.publisher.publish(path, post, channel, task.progress.emit)
