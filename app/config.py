@@ -62,7 +62,6 @@ class Whisper(ConfigModel):
 
 class Highlights(ConfigModel):
     mode: Literal["auto", "rules"] = "auto"
-    content_focus: Literal["auto", "beliefs", "history", "science", "football", "baseball", "film"] = "auto"
     ollama_url: str = "http://127.0.0.1:11434"
     ollama_model: str = "auto"
     timeout_seconds: int = Field(180, ge=1, le=1800)
