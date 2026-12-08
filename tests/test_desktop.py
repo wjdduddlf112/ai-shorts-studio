@@ -20,6 +20,7 @@ CASES = [
     "test_stop_confirmation_and_new_work_after_cancel",
     "test_close_during_work_confirm_exit_or_cancel",
     "test_title_preview_reacts_without_rerendering",
+    "test_title_candidate_selection_uses_saved_data",
 ]
 
 
