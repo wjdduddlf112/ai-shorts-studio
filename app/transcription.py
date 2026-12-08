@@ -135,7 +135,7 @@ class Transcriber:
         return transcript
 
     def get(self, source: Path, info: Media, source_hash: str) -> tuple[Transcript, bool]:
-        options = self.settings.whisper.model_dump(mode="json", exclude={"device", "cpu_threads"})
+        options = self.settings.whisper.model_dump(mode="json", exclude={"device", "cpu_threads", "srt_mode"})
         # Aliases affect subtitle review only. Reuse v1 caches when the inference options are equivalent.
         options["glossary"] = list(options["glossary"])
         if all(options[name] == value for name, value in LEGACY_OPTIONS.items()):

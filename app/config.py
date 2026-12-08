@@ -29,6 +29,7 @@ class Paths(ConfigModel):
 
 
 class Whisper(ConfigModel):
+    srt_mode: Literal["prefer", "required", "whisper"] = "prefer"
     model: str = "auto"
     language: str = "ko"
     device: Literal["auto", "cpu", "cuda"] = "auto"

@@ -513,6 +513,11 @@ class SettingsDialog(QDialog):
         super().__init__(parent)
         self.setWindowTitle("제작 설정")
         self.setMinimumWidth(440)
+        self.srt_mode = QComboBox()
+        for key, title in (("prefer", "외부 SRT 우선 · 없으면 Whisper"), ("required", "외부 SRT 필수"), ("whisper", "Whisper 자동 음성 인식")):
+            self.srt_mode.addItem(title, key)
+        self.srt_mode.setCurrentIndex(self.srt_mode.findData(settings.whisper.srt_mode))
+        self.srt_mode.setToolTip("영상과 같은 폴더에 같은 파일명의 SRT를 넣으세요. 정상 SRT는 원문과 구간 시간을 유지하며 Whisper를 생략합니다. 손상된 SRT는 오류로 표시합니다.")
         self.model = QComboBox()
         self.model.setEditable(True)
         self.model.addItems(["auto", "large-v3-turbo", "small", "base", "medium"])
@@ -562,7 +567,7 @@ class SettingsDialog(QDialog):
         self.options = EditOptions(settings.edit)
         form = QFormLayout(self)
         form.setContentsMargins(20, 20, 20, 20)
-        for title, widget in (("Whisper 모델", self.model), ("연산 장치", self.device),
+        for title, widget in (("자막 입력", self.srt_mode), ("Whisper 모델", self.model), ("연산 장치", self.device),
                               ("Ollama 모델", self.ollama), ("자막 글꼴", self.font),
                               ("자막 크기", self.size), ("자막 하단 여백", self.margin)):
             form.addRow(title, widget)
@@ -604,7 +609,8 @@ class SettingsDialog(QDialog):
     def values(self) -> dict:
         crf, preset = RENDER_QUALITY.get(self.quality.currentData(), self.original_quality)
         width, height = map(int, self.resolution.currentData().split("x"))
-        return {"whisper": {"model": self.model.currentText().strip(), "device": self.device.currentData()},
+        return {"whisper": {"model": self.model.currentText().strip(), "device": self.device.currentData(),
+                            "srt_mode": self.srt_mode.currentData()},
                 "highlights": {"ollama_model": self.ollama.text().strip()},
                 "brand": {"font_name": self.font.text().strip(), "font_size": self.size.value(),
                           "margin_bottom": self.margin.value(), "text_color": self.text_color.text().strip(),

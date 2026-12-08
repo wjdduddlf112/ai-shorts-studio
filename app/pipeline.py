@@ -15,6 +15,7 @@ from app.branding import plan_brand
 from app.cancel import Cancelled, check, commit
 from app.config import Settings
 from app.hardware import Hardware, ollama_profile
+from app.external_srt import read_srt, sidecar_for
 from app.highlight import discover
 from app.layout import choose
 from app.local_llm import Ollama
@@ -63,10 +64,12 @@ class Pipeline:
     def _speech_progress(self, fraction: float) -> None:
         self._update(8 + int(fraction * 33), "transcribe")
 
-    def _revision(self) -> str:
+    def _revision(self, srt_hash: str | None = None) -> str:
         data = self.settings.model_dump(mode="json", exclude={"watch"})
         model = ollama_profile(self.settings, self.hw)
         data["version"] = PIPELINE_VERSION
+        if srt_hash is not None:
+            data["external_srt_sha256"] = srt_hash
         data["whisper_resolved"] = model_identity(self.asr.model)
         uses_ollama = self.settings.highlights.mode != "rules" or self.settings.brand.review_with_ollama
         data["ollama_available"] = (model if uses_ollama
@@ -109,7 +112,10 @@ class Pipeline:
         if self.settings.highlights.mode == "auto" or self.settings.brand.review_with_ollama:
             installed = Ollama(self.settings.highlights.ollama_url).installed()
             self.hw = replace(self.hw, ollama_running=installed is not None, ollama_models=installed or [])
-        revision = self._revision()
+        srt = sidecar_for(source, self.settings.whisper.srt_mode)
+        raw_srt = srt.read_bytes() if srt is not None else None
+        srt_hash = hashlib.sha256(raw_srt).hexdigest() if raw_srt is not None else None
+        revision = self._revision(srt_hash)
         registry = folders.cache / "jobs" / f"{digest}-{revision}.json"
         lock = file_lock(folders.cache / "locks" / f"{digest}.lock")
         try:
@@ -117,7 +123,7 @@ class Pipeline:
         except OSError as exc:
             raise JobBusy(f"Another process is already working on {source.name}") from exc
         try:
-            report = self._locked(source, digest, snapshot, revision, registry, force)
+            report = self._locked(source, digest, snapshot, revision, registry, force, srt, raw_srt)
             if report["status"] in ("completed", "no_highlights") and self.progress:
                 self.progress(100, "done")
             return report
@@ -125,7 +131,7 @@ class Pipeline:
             lock.__exit__(None, None, None)
 
     def _locked(self, source: Path, digest: str, snapshot: tuple, revision: str,
-                registry: Path, force: bool) -> dict:
+                registry: Path, force: bool, srt: Path | None = None, raw_srt: bytes | None = None) -> dict:
         folders = self.settings.paths
         base = f"{safe_stem(source)}--{digest[:14]}-{revision[:7]}"
         target = folders.output / base
@@ -155,7 +161,9 @@ class Pipeline:
                 staging = Path(temporary)
                 generated = staging / "result"
                 generated.mkdir()
-                self._generate(source, digest, generated, report)
+                self._generate(source, digest, generated, report, srt, raw_srt)
+                if srt is not None and srt.read_bytes() != raw_srt:
+                    raise ValueError("SRT가 처리 중 변경되었습니다. 다시 분석하세요.")
                 if file_snapshot(source) != snapshot or digest_file(source) != digest:
                     raise ValueError("Source changed during processing. Retry after the copy completes.")
                 report["status"] = "completed" if report["clips"] else "no_highlights"
@@ -177,18 +185,32 @@ class Pipeline:
         json_write(history, report)
         return report
 
-    def _generate(self, source: Path, digest: str, target: Path, report: dict) -> None:
+    def _generate(self, source: Path, digest: str, target: Path, report: dict,
+                  srt: Path | None = None, raw_srt: bytes | None = None) -> None:
         info = probe(source)
         report["source_media"] = info.data()
         self._update(8, "transcribe")
-        transcript, cached = self.asr.get(source, info, digest)
+        if raw_srt is not None:
+            transcript = read_srt(raw_srt, info.duration, self.settings.whisper.language)
+            cached = False
+            (target / "external.srt").write_bytes(raw_srt)
+        elif self.settings.whisper.srt_mode == "required":
+            raise ValueError("외부 SRT가 필요합니다. 영상과 같은 폴더에 동일한 이름의 SRT를 넣으세요.")
+        else:
+            transcript, cached = self.asr.get(source, info, digest)
         json_write(target / "transcript.json", transcript.model_dump(mode="json"))
         report["transcription"] = {"model": transcript.model, "device": transcript.device,
                                    "compute_type": transcript.compute_type, "cache_hit": cached,
                                    "cuda_fallback_reason": transcript.cuda_fallback_reason,
-                                   "segment_count": len(transcript.segments)}
+                                   "segment_count": len(transcript.segments),
+                                   "timing_source": transcript.timing_source,
+                                   "external_srt": str(srt) if srt else None,
+                                   "external_srt_sha256": hashlib.sha256(raw_srt).hexdigest() if raw_srt is not None else None}
         self._update(43, "review")
-        reviewed, corrections = review_subtitles(transcript, self.settings, self.hw)
+        if raw_srt is not None:
+            reviewed, corrections = transcript, []
+        else:
+            reviewed, corrections = review_subtitles(transcript, self.settings, self.hw)
         report["subtitle_review"] = corrections
         self._update(51, "highlight")
         clips, review = discover(reviewed, self.settings, self.hw)
@@ -209,7 +231,8 @@ class Pipeline:
             timeline = editing_plan(source, info, clip, transcript, self.settings.edit)
             capacity = line_capacity(brand)
             source_cues = cues_for(reviewed, clip, capacity)
-            captions = cues_from_tokens(timeline.tokens(tokens_for(reviewed, clip)), capacity, timeline.duration)
+            captions = (timeline.captions(source_cues) if raw_srt is not None else
+                        cues_from_tokens(timeline.tokens(tokens_for(reviewed, clip)), capacity, timeline.duration))
             branding = plan_brand(source, clip.start, timeline, captions, brand, self.settings.render.fps)
             count = write_cues(captions, clip, target / name, brand, self.settings.render,
                                family, list(self.settings.whisper.glossary), emphasis=self.settings.edit.emphasis,

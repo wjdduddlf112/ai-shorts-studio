@@ -5,6 +5,7 @@ paths:
   logs: logs
   models: models
 whisper:
+  srt_mode: prefer
   model: auto
   language: ko
   device: auto
