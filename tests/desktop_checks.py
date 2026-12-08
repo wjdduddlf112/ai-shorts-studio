@@ -305,6 +305,7 @@ def test_edited_caption_keeps_words_when_reflowing():
 
 def test_youtube_upload_button_and_local_readiness(window, settings, tmp_path, film, korean_transcript, monkeypatch):
     account = {}
+    monkeypatch.setattr(window, "show_publish_issues", lambda issues: window.set_status(" · ".join(message for _, message in issues), True))
     monkeypatch.setattr(window.publisher.vault, "read", lambda name: account if name == "account" else {})
     window.update_buttons()
     window.resize(1060, 700)
@@ -362,6 +363,8 @@ def test_youtube_dialogs_require_consent_and_audience(window):
         assert not publish.privacy.isEnabled() and publish.privacy.currentData() == "private"
         publish.accept()
         assert publish.result_post is None
+        assert publish.fix_button.text() == "시청 대상 선택하기"
+        assert publish.invalid_field is publish.audience
         publish.audience.setCurrentIndex(publish.audience.findData(False))
         publish.accept()
         assert publish.result_post.made_for_kids is False and publish.result_post.publish_at is not None
