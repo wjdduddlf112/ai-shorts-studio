@@ -84,6 +84,26 @@ def test_caption_overlay_toggle_preserves_srt_and_title(tmp_path, settings, hard
     assert result["codec"] == "h264" and result["render_quality"]["burn_captions"] is False
 
 
+@pytest.mark.parametrize("width,height", [(1080, 1920), (1440, 2560)])
+def test_output_resolution_with_scaled_subtitles(tmp_path, settings, hardware, korean_transcript, synthetic, width, height):
+    family = require_font(settings)
+    clip = discover(korean_transcript, settings, hardware)[0][0]
+    clip = clip.model_copy(update={"end": clip.start + 1.0})
+    settings.render = type(settings.render).model_validate(settings.render.model_dump() | {
+        "width": width, "height": height, "preset": "ultrafast", "normalize_audio": False, "burn_captions": True})
+    settings.brand.show_title = True
+    settings.brand.title_mode = "full"
+    stem = tmp_path / "resolution"
+    write_subtitles(korean_transcript, clip, stem, settings.brand, settings.render, family)
+    ass = stem.with_suffix(".ass").read_text(encoding="utf-8-sig")
+    assert f"PlayResX: {width}" in ass and f"PlayResY: {height}" in ass
+    assert f"Style: Caption,{family},{round(settings.brand.font_size * width / 1080)}," in ass
+    assert any(",Title," in line for line in ass.splitlines() if line.startswith("Dialogue:"))
+    result = render(synthetic, probe(synthetic), clip, LayoutPlan("original_fit", "test"), tmp_path, stem.name, settings)
+    assert (result["width"], result["height"]) == (width, height)
+    assert result["codec"] == "h264" and result["pixel_format"] == "yuv420p"
+
+
 def test_watch_waits_for_copy_and_skips_same_content(tmp_path, settings, hardware, korean_transcript,
                                                   synthetic, monkeypatch):
     require_font(settings)
