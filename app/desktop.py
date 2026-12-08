@@ -11,7 +11,7 @@ from PySide6.QtCore import QCoreApplication, QEvent, QSettings, QThread, QTimer,
 from PySide6.QtGui import QDesktopServices, QFont, QFontDatabase, QFontMetrics, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QApplication, QComboBox, QFileDialog, QFrame, QHBoxLayout, QListWidget, QListWidgetItem, QMainWindow,
-    QMessageBox, QProgressBar, QSplitter, QStackedWidget, QVBoxLayout, QWidget,
+    QInputDialog, QMessageBox, QProgressBar, QSplitter, QStackedWidget, QVBoxLayout, QWidget,
 )
 
 from app.cancel import Cancellation, Cancelled, check
@@ -21,16 +21,18 @@ from app.desktop_title import TitlePreview
 from app.desktop_widgets import LAYOUTS, STYLE, Editor, Preview, SettingsDialog, apply_preferences, button, divider, label
 from app.desktop_youtube import PRIVACY, ChannelDialog, DownloadDialog, PublishDialog
 from app.editing import Clip, jobs_in, read_edit, render_edit, source_captions
-from app.hardware import inspect
+from app.hardware import inspect, ollama_profile
+from app.local_llm import Ollama
+from app.title_candidates import title_candidates
 from app.pipeline import Pipeline, videos_in
-from app.validation import VIDEO_SUFFIXES, json_read
+from app.validation import VIDEO_SUFFIXES, Transcript, json_read, json_write
 from app.watcher import Watcher
 from app.youtube_download import download
 from app.youtube_publish import Post, Publisher, metadata_for
 
 LOGGER = logging.getLogger(__name__)
 STAGES = {"inspect": "영상 확인", "transcribe": "AI 음성 분석", "review": "자막 검토", "highlight": "하이라이트 선정",
-          "layout": "화면 구성", "render": "영상 렌더링", "done": "완료", "download": "YouTube 다운로드",
+          "titles": "AI 제목 생성", "layout": "화면 구성", "render": "영상 렌더링", "done": "완료", "download": "YouTube 다운로드",
           "download_merge": "영상·음성 합치는 중", "upload": "YouTube 업로드", "metadata": "게시 정보 작성"}
 RESULTS = {"completed": "완료", "no_highlights": "추천 구간 없음", "failed": "오류", "cancelled": "사용자 중단"}
 
@@ -140,6 +142,8 @@ class StudioWindow(QMainWindow):
             view.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.preview = Preview()
         self.title_preview = TitlePreview()
+        self.title_candidates_button = button("제목 후보 선택")
+        self.regenerate_titles_button = button("AI 제목 다시 생성")
         self.title_preview_button = button("타이틀 미리보기")
         self.title_preview_button.setCheckable(True)
         self.previews = QStackedWidget()
@@ -177,6 +181,8 @@ class StudioWindow(QMainWindow):
         self.editor.changed.connect(self.save_draft)
         self.editor.changed.connect(self.refresh_title_preview)
         self.title_preview_button.toggled.connect(self.toggle_title_preview)
+        self.title_candidates_button.clicked.connect(self.choose_titles)
+        self.regenerate_titles_button.clicked.connect(self.regenerate_titles)
         self.editor.render_requested.connect(self.rerender)
         self.editor.load_captions_requested.connect(self.load_captions)
         self.timer.timeout.connect(self.poll_watch)
@@ -227,6 +233,10 @@ class StudioWindow(QMainWindow):
         left_layout.addWidget(self.publish_button)
         center, center_layout = panel("미리보기")
         center_layout.addWidget(self.selection_method)
+        title_actions = QHBoxLayout()
+        title_actions.addWidget(self.title_candidates_button)
+        title_actions.addWidget(self.regenerate_titles_button)
+        center_layout.addLayout(title_actions)
         center_layout.addWidget(self.title_preview_button)
         center_layout.addWidget(self.previews, 1)
         right, right_layout = panel("쇼츠 편집")
@@ -411,6 +421,8 @@ class StudioWindow(QMainWindow):
                     post = previous
                 else:
                     metadata, _ = self.publishing_metadata(path, clip["title"], clip.get("summary", ""), settings)
+                    if clip.get("publication_title"):
+                        metadata = metadata.model_copy(update={"title": clip["publication_title"]})
                     post = Post(metadata=metadata, privacy=posting.get("privacy", "private"),
                                 made_for_kids=posting["made_for_kids"])
                 receipt = self.publisher.publish(path, post, channel, task.progress.emit)
@@ -475,6 +487,8 @@ class StudioWindow(QMainWindow):
         self.channel_button.setEnabled(idle and not self.watch_button.isChecked())
         self.publish_button.setEnabled(idle and self.active is not None)
         self.editor.render_button.setEnabled(idle and self.active is not None and self.active.source.is_file())
+        self.title_candidates_button.setEnabled(idle and self.active is not None)
+        self.regenerate_titles_button.setEnabled(idle and self.active is not None)
 
     def launch(self, operation, on_result=None):
         if self.task:
@@ -752,6 +766,66 @@ class StudioWindow(QMainWindow):
         if enabled and hasattr(self.preview, "player"):
             self.preview.player.pause()
         self.refresh_title_preview()
+
+    def choose_titles(self):
+        clip = self.active
+        if not clip or self.task:
+            return
+        try:
+            data = json_read(clip.job / f"{clip.stem}.titles.json")
+        except (OSError, ValueError):
+            self.set_status("저장된 후보가 없습니다. AI 제목 다시 생성을 선택하세요.", True)
+            return
+        if (abs(data["start"] - self.editor.start.value()) > .002
+                or abs(data["end"] - self.editor.end.value()) > .002):
+            self.set_status("편집 구간이 바뀌었습니다. AI 제목을 다시 생성하세요.", True)
+            return
+        candidates = data.get("candidates", [])
+        if not candidates:
+            self.set_status(data.get("fallback_reason") or "제목 후보가 없습니다. 직접 입력하세요.", True)
+            return
+        note = ("로컬 AI 후보" if data.get("method") == "ollama" else
+                "규칙 기반 후보 · " + (data.get("fallback_reason") or "모델 미사용"))
+        for field, key, name in ((self.editor.title, "screen", "상단 타이틀"),
+                                 (self.editor.publication_title, "publication", "YouTube 게시 제목")):
+            labels = [f"{item[key]}  |  근거: {item['evidence']}" for item in candidates]
+            selected, accepted = QInputDialog.getItem(self, name, note, labels, 0, False)
+            if accepted:
+                field.setText(candidates[labels.index(selected)][key])
+        self.set_status(note)
+
+    def regenerate_titles(self):
+        clip = self.active
+        if not clip or self.task:
+            return
+        start, end = self.editor.start.value(), self.editor.end.value()
+        if end - start < .2:
+            self.set_status("제목을 생성할 구간을 확인하세요.", True)
+            return
+        settings = self.settings.model_copy(deep=True)
+        selected = clip.highlight.model_copy(update={"start": start, "end": end})
+        key = (clip.job, clip.stem)
+        self.set_status("저장된 대본에서 제목 생성 중")
+
+        def work(task):
+            transcript = Transcript.model_validate(json_read(clip.job / "transcript.json"))
+            hw = inspect(ROOT, settings.highlights.ollama_url)
+            model = ollama_profile(settings, hw)
+            llm = Ollama(settings.highlights.ollama_url, min(settings.highlights.timeout_seconds, 90))
+            installed = llm.installed() or []
+            result = title_candidates(transcript, selected, settings, model if model in installed else None, llm=llm)
+            check()
+            json_write(clip.job / f"{clip.stem}.titles.json", result)
+            return result
+
+        def finish(result):
+            if (self.active and (self.active.job, self.active.stem) == key
+                    and abs(self.editor.start.value() - start) <= .002 and abs(self.editor.end.value() - end) <= .002):
+                self.choose_titles()
+            else:
+                self.set_status("제목 후보를 해당 쇼츠에 저장했습니다.")
+
+        self.launch(work, finish)
 
     def refresh_title_preview(self):
         if self.active and self.title_preview_button.isChecked():
