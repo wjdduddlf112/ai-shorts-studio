@@ -751,14 +751,20 @@ class StudioWindow(QMainWindow):
             except OSError as exc:
                 self.set_status(f"파일을 열 수 없습니다. {exc}", True)
         linked, unmatched = 0, []
+        proposed = {}
         for subtitle in dict.fromkeys(subtitles):
             matches = [video for video in self.queue if video.stem.casefold() == subtitle.stem.casefold()]
             same_dir = [video for video in matches if video.parent == subtitle.parent]
             matches = same_dir or matches
-            if len(matches) == 1 and self.set_srt_link(matches[0], subtitle):
-                linked += 1
+            if len(matches) == 1:
+                proposed.setdefault(matches[0], []).append(subtitle)
             else:
                 unmatched.append(subtitle.name)
+        for video, options in proposed.items():
+            if len(options) == 1 and self.set_srt_link(video, options[0]):
+                linked += 1
+            else:
+                unmatched.extend(path.name for path in options)
         if self.queue and self.queue_view.currentRow() < 0:
             self.queue_view.setCurrentRow(0)
         if unmatched:
