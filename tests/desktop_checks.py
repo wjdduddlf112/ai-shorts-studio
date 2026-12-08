@@ -752,3 +752,36 @@ def test_srt_links_restored_after_restart(window, tmp_path, monkeypatch):
     finally:
         restored.close()
         restored.deleteLater()
+
+
+def test_in_app_update_check_and_confirmed_download(window, tmp_path, monkeypatch):
+    from PySide6.QtWidgets import QFileDialog, QMessageBox
+    from app.updater import Release
+    window.installed_version = "0.7.1"
+    monkeypatch.setattr(desktop, "latest_release", lambda current: None)
+    window.update_button.click()
+    until(lambda: window.task is None)
+    assert "최신 버전" in window.status.text()
+    release = Release("0.7.2", 10)
+    monkeypatch.setattr(desktop, "latest_release", lambda current: release)
+    choices = {"text": "취소"}
+    calls = []
+    def exec_dialog(dialog):
+        return 0
+    monkeypatch.setattr(QMessageBox, "exec", exec_dialog)
+    monkeypatch.setattr(QMessageBox, "clickedButton", lambda dialog: next(b for b in dialog.buttons() if b.text() == choices["text"]))
+    monkeypatch.setattr(QFileDialog, "getExistingDirectory", lambda *args: str(tmp_path))
+    monkeypatch.setattr(QMessageBox, "question", lambda *args: QMessageBox.StandardButton.No)
+    def download(item, folder, progress):
+        calls.append((item, folder))
+        progress(100, "update_download")
+        return folder / item.filename
+    monkeypatch.setattr(desktop, "download_installer", download)
+    window.update_button.click()
+    until(lambda: window.task is None)
+    assert calls == []
+    choices["text"] = "설치 파일 다운로드"
+    window.update_button.click()
+    until(lambda: window.task is None and bool(calls))
+    assert calls == [(release, tmp_path)]
+    assert "SHA-256 검증 완료" in window.status.text()
