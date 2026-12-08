@@ -22,6 +22,7 @@ from app.desktop_title import TitlePreview
 from app.desktop_widgets import LAYOUTS, STYLE, Editor, Preview, SettingsDialog, apply_preferences, button, divider, label
 from app.desktop_youtube import PRIVACY, ChannelDialog, DownloadDialog, PublishDialog
 from app.editing import Clip, jobs_in, read_edit, render_edit, source_captions
+from app.external_srt import sidecar_for
 from app.hardware import inspect, ollama_profile
 from app.local_llm import Ollama
 from app.title_candidates import title_candidates
@@ -34,7 +35,7 @@ from app.youtube_download import download
 from app.youtube_publish import Metadata, Post, Publisher, metadata_for, saved_post, apply_posting_template
 
 LOGGER = logging.getLogger(__name__)
-STAGES = {"inspect": "영상 확인", "transcribe": "AI 음성 분석", "review": "자막 검토", "highlight": "하이라이트 선정",
+STAGES = {"inspect": "영상 확인", "transcribe": "AI 음성 분석", "external_srt": "외부 SRT 읽는 중", "review": "자막 검토", "highlight": "하이라이트 선정",
           "titles": "AI 제목 생성", "layout": "화면 구성", "render": "영상 렌더링", "done": "완료", "download": "YouTube 다운로드",
           "download_merge": "영상·음성 합치는 중", "upload": "YouTube 업로드", "metadata": "게시 정보 작성"}
 RESULTS = {"completed": "완료", "no_highlights": "추천 구간 없음", "failed": "오류", "cancelled": "사용자 중단"}
@@ -104,6 +105,7 @@ class StudioWindow(QMainWindow):
         except (TypeError, ValueError):
             self.posting = {}
         self.queue: dict[Path, QListWidgetItem] = {}
+        self.srt_links: dict[Path, Path | str] = {}
         self.library: dict[str, list[Clip]] = {}
         self.drafts: dict[tuple[Path, str], dict] = {}
         self.task: Task | None = None
@@ -150,6 +152,14 @@ class StudioWindow(QMainWindow):
         self.queue_view = QListWidget()
         self.queue_view.setAccessibleName("작업 대기열")
         self.queue_view.setMinimumHeight(90)
+        self.srt_button = button("SRT 연결·변경")
+        self.srt_reset_button = button("자동 매칭")
+        self.srt_unlink_button = button("Whisper 사용")
+        self.srt_status = label("영상 선택 후 자막 연결 가능", "muted")
+        self.srt_status.setWordWrap(True)
+        self.srt_status.setAccessibleName("선택 영상 자막 연결 경로")
+        self.srt_unlink_button.setToolTip("이 영상만 외부 자막 연결을 해제하고 Whisper를 사용합니다.")
+        self.srt_reset_button.setToolTip("개별 지정 대신 제작 설정의 자동 매칭 정책을 사용합니다.")
         self.results = QComboBox()
         self.results.setAccessibleName("완료된 작업")
         self.clips = QListWidget()
@@ -184,6 +194,10 @@ class StudioWindow(QMainWindow):
 
         self.build()
         self.files_button.clicked.connect(self.choose_files)
+        self.srt_button.clicked.connect(self.choose_srt)
+        self.srt_reset_button.clicked.connect(lambda: self.set_srt_link(self.selected_queue_source(), None))
+        self.srt_unlink_button.clicked.connect(lambda: self.set_srt_link(self.selected_queue_source(), "whisper"))
+        self.queue_view.currentItemChanged.connect(lambda *_: self.update_srt_controls())
         self.folder_button.clicked.connect(self.choose_folder)
         self.url_button.clicked.connect(self.choose_youtube)
         self.channel_button.clicked.connect(self.youtube_channel)
@@ -232,7 +246,7 @@ class StudioWindow(QMainWindow):
         panes.setHandleWidth(11)
         left, left_layout = panel("작업 대기열")
         left.setMinimumWidth(244)
-        drop = label("영상이나 폴더를 여기에 놓으세요")
+        drop = label("영상·SRT·폴더를 여기에 놓으세요")
         drop.setAlignment(Qt.AlignmentFlag.AlignCenter)
         drop.setObjectName("dropZone")
         left_layout.addWidget(drop)
@@ -242,6 +256,11 @@ class StudioWindow(QMainWindow):
         left_layout.addLayout(add)
         left_layout.addWidget(self.url_button)
         left_layout.addWidget(self.queue_view, 2)
+        srt_row = QHBoxLayout()
+        for control in (self.srt_button, self.srt_reset_button, self.srt_unlink_button):
+            srt_row.addWidget(control)
+        left_layout.addLayout(srt_row)
+        left_layout.addWidget(self.srt_status)
         left_layout.addWidget(self.start_button)
         left_layout.addWidget(divider())
         left_layout.addWidget(label("생성된 쇼츠", "title"))
@@ -294,7 +313,7 @@ class StudioWindow(QMainWindow):
 
     def choose_files(self):
         suffixes = " ".join("*" + extension for extension in sorted(VIDEO_SUFFIXES))
-        selected, _ = QFileDialog.getOpenFileNames(self, "영상 선택", "", f"영상 파일 ({suffixes})")
+        selected, _ = QFileDialog.getOpenFileNames(self, "영상 및 SRT 선택", "", f"영상 및 자막 ({suffixes} *.srt *.SRT)")
         self.enqueue([Path(path) for path in selected])
 
     def choose_folder(self):
@@ -645,13 +664,78 @@ class StudioWindow(QMainWindow):
         except (OSError, RuntimeError, ValueError) as exc:
             task.notice.emit(f"자동 게시를 중단했습니다. YouTube 게시 이력에서 확인하세요. {exc}", True)
 
+    def selected_queue_source(self):
+        item = self.queue_view.currentItem()
+        return next((path for path, value in self.queue.items() if value is item), None)
+
+    def srt_description(self, source):
+        override = self.srt_links.get(source)
+        mode = self.settings.whisper.srt_mode
+        try:
+            path = sidecar_for(source, mode, override)
+        except (OSError, ValueError) as exc:
+            return "SRT 연결 오류", str(exc)
+        if path:
+            kind = "수동 SRT" if override is not None else "자동 SRT"
+            return f"{kind}: {path.name}", str(path)
+        if override == "whisper" or mode == "whisper":
+            return "Whisper 사용", "외부 자막을 사용하지 않습니다."
+        if mode == "required":
+            return "SRT 필요", "자막 파일을 직접 연결하세요."
+        return "SRT 없음 · Whisper", "외부 자막이 없으면 음성 인식을 실행합니다."
+
+    def update_srt_controls(self):
+        path = self.selected_queue_source()
+        enabled = path is not None and self.task is None and not self.watch_button.isChecked()
+        for control in (self.srt_button, self.srt_reset_button, self.srt_unlink_button):
+            control.setEnabled(enabled)
+        if path is None:
+            self.srt_status.setText("영상 선택 후 자막 연결 가능")
+            self.srt_status.setToolTip("")
+        else:
+            title, detail = self.srt_description(path)
+            self.srt_status.setText(title)
+            self.srt_status.setToolTip(detail)
+
+    def set_srt_link(self, source, override):
+        if source not in self.queue or self.task or self.watch_button.isChecked():
+            return False
+        if override is not None and override != "whisper":
+            try:
+                override = sidecar_for(source, self.settings.whisper.srt_mode, override)
+            except (OSError, ValueError) as exc:
+                self.set_status(str(exc), True)
+                return False
+        previous = self.srt_links.get(source)
+        if override is None:
+            self.srt_links.pop(source, None)
+        else:
+            self.srt_links[source] = override
+        old_status = self.queue[source].data(Qt.ItemDataRole.UserRole)
+        status = "대기" if previous != override else (old_status or "대기")
+        self.mark_item(source, status)
+        self.update_buttons()
+        return True
+
+    def choose_srt(self):
+        source = self.selected_queue_source()
+        if source is None or self.task or self.watch_button.isChecked():
+            return
+        path, _ = QFileDialog.getOpenFileName(self, "선택 영상에 SRT 연결", str(source.parent), "SRT (*.srt *.SRT)")
+        if path and self.set_srt_link(source, Path(path)):
+            self.set_status(f"{source.name} · SRT 연결 완료")
+
     def enqueue(self, paths: list[Path]):
         count = 0
+        subtitles = []
         for path in paths:
             try:
                 candidates = videos_in(path) if path.is_dir() else [path]
                 for candidate in candidates:
                     candidate = candidate.resolve(strict=True)
+                    if candidate.is_file() and candidate.suffix.lower() == ".srt":
+                        subtitles.append(candidate)
+                        continue
                     if not candidate.is_file() or candidate.suffix.lower() not in VIDEO_SUFFIXES:
                         continue
                     if candidate in self.queue:
@@ -660,15 +744,27 @@ class StudioWindow(QMainWindow):
                             count += 1
                         continue
                     item = QListWidgetItem()
-                    item.setToolTip(str(candidate))
                     self.queue[candidate] = item
                     self.queue_view.addItem(item)
                     self.mark_item(candidate, "대기")
                     count += 1
             except OSError as exc:
                 self.set_status(f"파일을 열 수 없습니다. {exc}", True)
-        if count:
-            self.set_status(f"{count}개 영상을 대기열에 추가했습니다.")
+        linked, unmatched = 0, []
+        for subtitle in dict.fromkeys(subtitles):
+            matches = [video for video in self.queue if video.stem.casefold() == subtitle.stem.casefold()]
+            same_dir = [video for video in matches if video.parent == subtitle.parent]
+            matches = same_dir or matches
+            if len(matches) == 1 and self.set_srt_link(matches[0], subtitle):
+                linked += 1
+            else:
+                unmatched.append(subtitle.name)
+        if self.queue and self.queue_view.currentRow() < 0:
+            self.queue_view.setCurrentRow(0)
+        if unmatched:
+            self.set_status("자동 연결하지 못한 SRT: " + ", ".join(unmatched) + " · 영상을 선택한 뒤 SRT 연결·변경을 사용하세요.", True)
+        elif count or linked:
+            self.set_status(f"{count}개 영상 추가 · {linked}개 SRT 연결")
         elif paths and not self.queue:
             self.set_status("지원되는 영상 파일을 찾지 못했습니다.", True)
         self.update_buttons()
@@ -686,7 +782,9 @@ class StudioWindow(QMainWindow):
     def mark_item(self, path: Path, status: str):
         item = self.queue.get(path)
         if item is not None:
-            item.setText(f"{path.name}\n{status}")
+            title, detail = self.srt_description(path)
+            item.setText(f"{path.name}\n{status} · {title}")
+            item.setToolTip(f"{path}\n{detail}")
             item.setData(Qt.ItemDataRole.UserRole, status)
 
     def pending(self) -> list[Path]:
@@ -701,6 +799,7 @@ class StudioWindow(QMainWindow):
         self.url_button.setEnabled(idle and not self.watch_button.isChecked())
         self.channel_button.setEnabled(idle and not self.watch_button.isChecked())
         self.update_publish_button()
+        self.update_srt_controls()
         self.editor.render_button.setEnabled(idle and self.active is not None and self.active.source.is_file())
         self.title_candidates_button.setEnabled(idle and self.active is not None)
         self.regenerate_titles_button.setEnabled(idle and self.active is not None)
@@ -734,6 +833,7 @@ class StudioWindow(QMainWindow):
             return
         settings = self.settings.model_copy(deep=True)
         posting = self.posting.copy()
+        links = {path: self.srt_links.get(path) for path in paths}
         self.set_status("분석 준비 중")
         self.progress.setValue(0)
 
@@ -741,14 +841,14 @@ class StudioWindow(QMainWindow):
             pipeline = build_pipeline(settings, task.progress.emit)
             for path in paths:
                 check()
-                self.process_source(task, pipeline, path, settings, posting)
+                self.process_source(task, pipeline, path, settings, posting, links[path])
 
         self.launch(work)
 
-    def process_source(self, task, pipeline, path, settings, posting):
+    def process_source(self, task, pipeline, path, settings, posting, srt_override=None):
         task.source.emit(path)
         try:
-            report = pipeline.run(path)
+            report = pipeline.run(path) if srt_override is None else pipeline.run(path, srt_override=srt_override)
         except (OSError, ValueError, RuntimeError) as exc:
             report = {"status": "failed", "error": str(exc)}
         task.reported.emit(path, report)
@@ -1151,6 +1251,9 @@ class StudioWindow(QMainWindow):
                 self.store.sync()
                 self.update_title_brand()
                 self.refresh_title_preview()
+                for path, item in self.queue.items():
+                    self.mark_item(path, item.data(Qt.ItemDataRole.UserRole))
+                self.update_srt_controls()
                 self.set_status("설정을 저장했습니다. 다음 분석과 렌더링에 적용됩니다.")
         finally:
             dialog.deleteLater()
