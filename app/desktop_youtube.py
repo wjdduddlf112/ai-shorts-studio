@@ -168,7 +168,10 @@ class PublishDialog(QDialog):
         self.time.setCalendarPopup(True)
         self.time.setEnabled(False)
         self.schedule.toggled.connect(self.schedule_changed)
-        default = saved_post(metadata, preferences or {}, channel.get("id")) if preferences else None
+        try:
+            default = saved_post(metadata, preferences or {}, channel.get("id")) if preferences and not previous else None
+        except ValueError:
+            default = None
         if default and not previous:
             self.privacy.setCurrentIndex(self.privacy.findData(default.privacy))
             self.audience.setCurrentIndex(self.audience.findData(default.made_for_kids))
@@ -239,5 +242,12 @@ class PublishDialog(QDialog):
                                      self.privacy: "공개 범위 선택하기", self.time: "예약 시각 수정하기"}.get(self.invalid_field, "입력 항목 확인"))
             self.fix_button.show()
             return
+        if post.publish_at or post.privacy != "private":
+            when = self.time.dateTime().toString("yyyy-MM-dd HH:mm") + " (이 PC 기준)" if post.publish_at else "즉시"
+            privacy = "예약 시 공개 (현재 비공개)" if post.publish_at else PRIVACY[post.privacy]
+            if QMessageBox.question(self, "최종 공개 범위 확인", f"공개 범위: {privacy}\n게시 시각: {when}\n이 설정으로 게시할까요?",
+                                    QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                                    QMessageBox.StandardButton.No) != QMessageBox.StandardButton.Yes:
+                return
         self.result_post = post
         super().accept()
