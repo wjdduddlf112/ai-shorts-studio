@@ -3,6 +3,7 @@
 import argparse
 import json
 import logging
+import re
 import sys
 import time
 from pathlib import Path
@@ -29,7 +30,7 @@ from app.title_candidates import title_candidates
 from app.pipeline import Pipeline, videos_in
 from app.media import probe
 from app.youtube_auth import NetworkError, YouTubeError
-from app.validation import VIDEO_SUFFIXES, Transcript, json_read, json_write
+from app.validation import VIDEO_SUFFIXES, Transcript, file_snapshot, json_read, json_write
 from app.watcher import Watcher
 from app.youtube_download import download
 from app.youtube_publish import Metadata, Post, Publisher, metadata_for, saved_post, apply_posting_template
@@ -106,6 +107,9 @@ class StudioWindow(QMainWindow):
             self.posting = {}
         self.queue: dict[Path, QListWidgetItem] = {}
         self.srt_links: dict[Path, Path | str] = {}
+        self.clip_records = {}
+        self.clip_records_channel = None
+        self.uploading_path = None
         self.library: dict[str, list[Clip]] = {}
         self.drafts: dict[tuple[Path, str], dict] = {}
         self.task: Task | None = None
@@ -141,6 +145,8 @@ class StudioWindow(QMainWindow):
         self.publish_status = label("업로드할 쇼츠를 먼저 선택해 주세요.", "muted")
         self.publish_status.setAccessibleName("YouTube 업로드 준비 상태")
         self.publish_status.setWordWrap(True)
+        self.upload_status_button = button("게시 상태 확인")
+        self.studio_button = button("YouTube Studio")
         self.start_button = button("AI 분석 시작", primary=True)
         self.start_button.setEnabled(False)
         self.watch_button = button("자동 처리")
@@ -202,6 +208,8 @@ class StudioWindow(QMainWindow):
         self.url_button.clicked.connect(self.choose_youtube)
         self.channel_button.clicked.connect(self.youtube_channel)
         self.publish_button.clicked.connect(self.prepare_publish)
+        self.upload_status_button.clicked.connect(self.refresh_upload_states)
+        self.studio_button.clicked.connect(self.open_youtube_studio)
         self.start_button.clicked.connect(self.start_queue)
         self.watch_button.toggled.connect(self.toggle_watch)
         self.settings_button.clicked.connect(self.open_settings)
@@ -291,6 +299,8 @@ class StudioWindow(QMainWindow):
         posting_row.setContentsMargins(13, 7, 13, 7)
         posting_row.addWidget(label("YouTube 게시", "title"))
         posting_row.addWidget(self.publish_status, 1)
+        posting_row.addWidget(self.upload_status_button)
+        posting_row.addWidget(self.studio_button)
         posting_row.addWidget(self.publish_button)
         area.addWidget(posting_bar)
 
@@ -487,6 +497,93 @@ class StudioWindow(QMainWindow):
         self.publish_status.setProperty("role", "muted" if problems else "info")
         self.publish_status.style().unpolish(self.publish_status)
         self.publish_status.style().polish(self.publish_status)
+        self.upload_status_button.setEnabled(self.task is None and bool(self.library))
+        self.update_clip_labels()
+
+    def current_channel_id(self):
+        try:
+            return self.publisher.vault.read("account").get("channel", {}).get("id")
+        except (OSError, ValueError, AttributeError):
+            return None
+
+    def record_for_clip(self, clip, directory):
+        path = directory / (clip.stem + ".mp4")
+        if self.clip_records_channel != self.current_channel_id():
+            return {}
+        record = self.clip_records.get(str(path), {})
+        try:
+            return record if tuple(record.get("snapshot", ())) == file_snapshot(path) else {}
+        except OSError:
+            return {}
+
+    @staticmethod
+    def record_label(record):
+        state = record.get("status")
+        if state == "published":
+            if record.get("actual_schedule"):
+                return "예약 게시 기록"
+            if record.get("scheduled"):
+                return "업로드 완료 · 예약 확인 필요"
+            return {"private": "비공개 업로드 완료", "unlisted": "일부 공개 완료",
+                    "public": "공개 완료"}.get(record.get("actual_privacy"), "업로드 완료 · 공개 범위 확인 필요")
+        return {"none": "미게시 · 로컬 이력 기준", "retry": "업로드 실패 · 재시도 가능",
+                "cancelled": "업로드 중단", "uncertain": "게시 결과 확인 필요",
+                "uploading": "미완료 업로드 · 재개 확인"}.get(state, "게시 이력 미확인")
+
+    def update_clip_labels(self):
+        clips = self.library.get(self.results.currentData(), [])
+        for index, clip in enumerate(clips):
+            item = self.clips.item(index)
+            if item is None:
+                continue
+            directory = clip.latest()
+            path = directory / (clip.stem + ".mp4")
+            record = self.record_for_clip(clip, directory)
+            if path == self.uploading_path:
+                status = "업로드 중"
+            elif (clip.job, clip.stem) in self.drafts or not path.is_file():
+                status = "렌더링 필요"
+            else:
+                status = self.record_label(record)
+            base = item.data(Qt.ItemDataRole.UserRole)
+            if base is not None:
+                item.setText(base + "\n" + status)
+                item.setToolTip(base + "\n" + status + "\n게시 상태는 마지막 로컬 기록입니다.")
+
+    def refresh_upload_states(self):
+        if self.task:
+            return
+        channel = self.current_channel_id()
+        if not channel:
+            self.show_publish_issues([("channel", "YouTube 채널을 먼저 연결하세요.")])
+            return
+        paths = [clip.latest() / (clip.stem + ".mp4") for clip in self.library.get(self.results.currentData(), [])]
+        if not paths:
+            return
+        self.set_status("선택 작업의 게시 이력 확인 중")
+        def finish(records):
+            if self.current_channel_id() == channel:
+                if self.clip_records_channel != channel:
+                    self.clip_records.clear()
+                self.clip_records_channel = channel
+                for path in paths:
+                    self.clip_records.pop(str(path), None)
+                self.clip_records.update(records)
+                self.update_clip_labels()
+                self.set_status("게시 이력 확인 완료 · 마지막 로컬 기록 기준")
+        self.launch(lambda _: self.publisher.clip_records(paths, channel), finish)
+
+    def open_youtube_studio(self):
+        record = self.record_for_clip(self.active, self.active_directory) if self.active and self.active_directory else {}
+        ident = record.get("video_id")
+        url = ("https://studio.youtube.com/video/" + ident + "/edit"
+               if isinstance(ident, str) and re.fullmatch(r"[A-Za-z0-9_-]{11}", ident)
+               else "https://studio.youtube.com/")
+        QDesktopServices.openUrl(QUrl(url))
+
+    def upload_finished(self, receipt):
+        self.set_status(self.youtube_receipt(receipt))
+        self.refresh_upload_states()
 
     def prepare_publish(self):
         issues, channel = self.publish_issues()
@@ -588,8 +685,9 @@ class StudioWindow(QMainWindow):
                 self.set_status("게시 준비 상태가 변경되었습니다. 업로드를 다시 선택하세요.", True)
                 return
             self.progress.setValue(0)
+            self.uploading_path = path
             self.launch(lambda task: self.publisher.publish(path, post, channel["id"], task.progress.emit),
-                        lambda receipt: self.set_status(self.youtube_receipt(receipt)))
+                        self.upload_finished)
 
         self.launch(work, confirm)
 
@@ -933,6 +1031,8 @@ class StudioWindow(QMainWindow):
 
     def task_finished(self, task, on_result):
         self.task = None
+        was_upload = self.uploading_path is not None
+        self.uploading_path = None
         if task.cancellation.requested and self.current_source in self.queue:
             item = self.queue[self.current_source]
             if item.data(Qt.ItemDataRole.UserRole) == "처리 중":
@@ -948,8 +1048,12 @@ class StudioWindow(QMainWindow):
         elif task.cancellation.requested:
             self.progress.setValue(0)
             self.set_status("사용자 중단")
+            if was_upload:
+                self.refresh_upload_states()
         elif on_result and task.ok:
             on_result(task.result)
+        elif was_upload:
+            self.refresh_upload_states()
 
     def confirm_stop(self, exiting: bool):
         self.confirming_stop = True
@@ -1022,6 +1126,7 @@ class StudioWindow(QMainWindow):
             except (OSError, ValueError, KeyError, TypeError):
                 pass
             item = QListWidgetItem(f"{title}\n{duration:.2f}초")
+            item.setData(Qt.ItemDataRole.UserRole, item.text())
             item.setToolTip(title)
             self.clips.addItem(item)
             if clip.stem == stem:
