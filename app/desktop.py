@@ -208,7 +208,7 @@ class StudioWindow(QMainWindow):
         self.url_button.clicked.connect(self.choose_youtube)
         self.channel_button.clicked.connect(self.youtube_channel)
         self.publish_button.clicked.connect(self.prepare_publish)
-        self.upload_status_button.clicked.connect(self.refresh_upload_states)
+        self.upload_status_button.clicked.connect(lambda: self.refresh_upload_states())
         self.studio_button.clicked.connect(self.open_youtube_studio)
         self.start_button.clicked.connect(self.start_queue)
         self.watch_button.toggled.connect(self.toggle_watch)
@@ -506,9 +506,9 @@ class StudioWindow(QMainWindow):
         except (OSError, ValueError, AttributeError):
             return None
 
-    def record_for_clip(self, clip, directory):
+    def record_for_clip(self, clip, directory, channel_id=None):
         path = directory / (clip.stem + ".mp4")
-        if self.clip_records_channel != self.current_channel_id():
+        if not self.clip_records_channel or self.clip_records_channel != (channel_id or self.current_channel_id()):
             return {}
         record = self.clip_records.get(str(path), {})
         try:
@@ -532,13 +532,14 @@ class StudioWindow(QMainWindow):
 
     def update_clip_labels(self):
         clips = self.library.get(self.results.currentData(), [])
+        channel = self.current_channel_id()
         for index, clip in enumerate(clips):
             item = self.clips.item(index)
             if item is None:
                 continue
             directory = clip.latest()
             path = directory / (clip.stem + ".mp4")
-            record = self.record_for_clip(clip, directory)
+            record = self.record_for_clip(clip, directory, channel) if channel else {}
             if path == self.uploading_path:
                 status = "업로드 중"
             elif (clip.job, clip.stem) in self.drafts or not path.is_file():
@@ -550,7 +551,7 @@ class StudioWindow(QMainWindow):
                 item.setText(base + "\n" + status)
                 item.setToolTip(base + "\n" + status + "\n게시 상태는 마지막 로컬 기록입니다.")
 
-    def refresh_upload_states(self):
+    def refresh_upload_states(self, receipt_message=None):
         if self.task:
             return
         channel = self.current_channel_id()
@@ -570,7 +571,7 @@ class StudioWindow(QMainWindow):
                     self.clip_records.pop(str(path), None)
                 self.clip_records.update(records)
                 self.update_clip_labels()
-                self.set_status("게시 이력 확인 완료 · 마지막 로컬 기록 기준")
+                self.set_status(receipt_message or "게시 이력 확인 완료 · 마지막 로컬 기록 기준")
         self.launch(lambda _: self.publisher.clip_records(paths, channel), finish)
 
     def open_youtube_studio(self):
@@ -579,11 +580,13 @@ class StudioWindow(QMainWindow):
         url = ("https://studio.youtube.com/video/" + ident + "/edit"
                if isinstance(ident, str) and re.fullmatch(r"[A-Za-z0-9_-]{11}", ident)
                else "https://studio.youtube.com/")
-        QDesktopServices.openUrl(QUrl(url))
+        if not QDesktopServices.openUrl(QUrl(url)):
+            self.set_status("YouTube Studio를 열 수 없습니다.", True)
 
     def upload_finished(self, receipt):
-        self.set_status(self.youtube_receipt(receipt))
-        self.refresh_upload_states()
+        message = self.youtube_receipt(receipt)
+        self.set_status(message)
+        self.refresh_upload_states(message)
 
     def prepare_publish(self):
         issues, channel = self.publish_issues()
