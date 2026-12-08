@@ -145,7 +145,7 @@ def read_edit(clip: Clip, directory: Path) -> Edit:
     source = directory / f"{clip.stem}.source.json"
     if source.is_file():
         data = json_read(source)
-        return Edit(title=highlight.title, start=highlight.start, end=highlight.end, layout=highlight.layout,
+        return Edit(title=highlight.title, publication_title=highlight.publication_title, start=highlight.start, end=highlight.end, layout=highlight.layout,
                     captions=data["captions"], options=data["options"])
     captions = []
     path = directory / (clip.stem + ".srt")
