@@ -8,11 +8,25 @@ from app.validation import Segment, Transcript
 TIMING = re.compile(r"(\d{2,}:\d{2}:\d{2}[,.]\d{3})[ \t]+-->[ \t]+(\d{2,}:\d{2}:\d{2}[,.]\d{3})")
 
 
-def sidecar_for(source: Path, mode: str) -> Path | None:
+def sidecar_for(source: Path, mode: str, override: Path | str | None = None) -> Path | None:
+    """None uses global policy, 'whisper' disables SRT, Path explicitly selects a file."""
+    if override == "whisper":
+        return None
+    if override is not None:
+        path = Path(override)
+        if path.suffix.lower() != ".srt" or not path.is_file():
+            raise ValueError(f"연결된 SRT 파일을 찾을 수 없습니다: {path}")
+        return path.resolve()
     if mode == "whisper":
         return None
     path = source.with_suffix(".srt")
-    return path if path.exists() else None
+    if path.exists():
+        return path
+    matches = [item for item in source.parent.iterdir()
+               if item.is_file() and item.suffix.lower() == ".srt" and item.stem.casefold() == source.stem.casefold()]
+    if len(matches) > 1:
+        raise ValueError("동일한 이름의 SRT 후보가 여러 개 있습니다. 자막 파일을 직접 선택하세요.")
+    return matches[0] if matches else None
 
 
 def seconds(value: str) -> float:
