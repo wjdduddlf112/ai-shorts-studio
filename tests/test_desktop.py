@@ -11,6 +11,7 @@ ROOT = Path(__file__).resolve().parents[1]
 CASES = [
     "test_drop_folder_dedup_and_background_progress",
     "test_manual_srt_batch_links_and_status",
+    "test_srt_links_restored_after_restart",
     "test_preview_displays_video_frames",
     "test_switching_drafts_and_rendering_one_edited_clip",
     "test_preferences_preserve_existing_config_and_validate_colors",
