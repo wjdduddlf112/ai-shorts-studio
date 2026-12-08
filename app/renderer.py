@@ -230,6 +230,7 @@ def render(source: Path, info: Media, clip: Highlight, plan: LayoutPlan,
     result = verify(directory / (name + ".mp4"), settings, duration, bool(audio_args)) | {
         "audio_normalization": normalization,
         "render_quality": {"crf": conf.crf, "preset": conf.preset, "foreground_scaler": "lanczos",
+                           "burn_captions": conf.burn_captions,
                            "elapsed_seconds": round(time.perf_counter() - started, 3),
                            "source": str(source.resolve()), "source_media": info.data(),
                            "layout": {"mode": plan.mode, "reason": plan.reason, "points": plan.points,
