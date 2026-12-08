@@ -65,6 +65,7 @@ class Highlight(BaseModel):
     start: float
     end: float
     title: str
+    publication_title: str = ""
     summary: str
     reason: str
     score: float = Field(ge=0, le=100)
