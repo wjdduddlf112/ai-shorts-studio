@@ -50,6 +50,7 @@ def test_one_failed_window_does_not_disable_later_ai(settings, hardware, korean_
         return [highlight.result_for(units, option, highlight.Selection(
             id=option.id, scores=[9] * 7, title_unit=start, summary_units=[start]))]
     monkeypatch.setattr(highlight, "model_review", review)
+    monkeypatch.setattr(highlight, "compare_globally", lambda _o, _m, pool, _u, _outline, conf: pool[:conf.max_clips])
     clips, report = highlight.discover(korean_transcript, settings, hardware)
     assert calls == [(0, True), (0, False), (1, True), (2, True), (3, True)]
     assert report["semantic_windows"] == 3 and report["shortlist_retries"] == 1
@@ -103,3 +104,99 @@ def test_srt_conservative_connectives_and_questions():
     assert not srt_sentence_end("그 방법에 대해")
     assert not srt_sentence_end("수비가 바뀌는데.")
     assert not srt_sentence_end("주자가 달리면…")
+
+
+def _global_fixture():
+    texts = [
+        "영상 편집에서 중요한 부분은 시청자가 맥락을 이해하는 것입니다.",
+        "오늘 우연히 만난 친구에게 오랜 꿈을 이루었다는 소식을 들었습니다.",
+        "고양이가 상자에 들어가자 모두가 웃음을 터뜨렸습니다.",
+        "실험에서 온도를 낮추면 반응 속도가 크게 달라집니다.",
+    ]
+    units = [Unit(i * 22, (i + 1) * 22, t) for i, t in enumerate(texts)]
+    clips = []
+    for i, unit in enumerate(units):
+        option = Option(i, i, unit.start, unit.end, 90 - i)
+        pick = highlight.Selection(id=option.id, scores=[9] * 7,
+                                   title_unit=i, summary_units=[i])
+        clips.append(highlight.result_for(units, option, pick))
+    return units, clips
+
+
+def test_global_review_respects_editorial_order_and_original_evidence(settings):
+    import json
+    units, clips = _global_fixture()
+    class Model:
+        def select(self, model, prompt, schema, **kwargs):
+            data = json.loads(prompt.splitlines()[-1])
+            assert len(data["candidates"]) == 4
+            assert data["candidates"][2]["excerpt"] == units[2].text
+            assert "different parts of ONE video" in prompt
+            assert kwargs["context_tokens"] == 8192
+            return {"picks": ["c3", "c1"]}
+    chosen = highlight.compare_globally(Model(), "local", clips, units, [], settings.highlights)
+    assert chosen == [clips[2], clips[0]]
+    assert chosen[0].model_dump() == clips[2].model_dump()
+
+
+@pytest.mark.parametrize("response", [
+    {"picks": ["c99"]},
+    {"picks": ["c1", "c1"]},
+    {"picks": ["c1", "c2", "c3"]},
+])
+def test_global_review_rejects_invalid_duplicate_or_excess_ids(settings, response):
+    units, clips = _global_fixture()
+    settings.highlights.max_clips = 2
+    class Model:
+        def select(self, *args, **kwargs):
+            return response
+    with pytest.raises(OllamaError):
+        highlight.compare_globally(Model(), "local", clips, units, [], settings.highlights)
+
+
+def test_global_review_can_choose_no_clip(settings):
+    units, clips = _global_fixture()
+    class Model:
+        def select(self, *args, **kwargs):
+            return {"picks": []}
+    assert highlight.compare_globally(Model(), "local", clips, units, [], settings.highlights) == []
+
+
+def test_global_pool_deduplicates_and_excludes_weak_clips(settings):
+    units, clips = _global_fixture()
+    poor = clips[3].model_copy(update={"score": 20})
+    pool = highlight.rank([clips[0], clips[0], clips[1], clips[2], poor],
+                          settings.highlights, units, max_results=12)
+    assert pool == clips[:3]
+
+
+def test_global_review_failure_keeps_initial_selection(settings, hardware, korean_transcript, monkeypatch):
+    units, clips = _global_fixture()
+    settings.highlights.mode = "auto"
+    settings.highlights.max_clips = 2
+    hw = replace(hardware, ollama_models=["qwen2.5:1.5b"])
+    monkeypatch.setattr(highlight, "speech_units", lambda _: units)
+    monkeypatch.setattr(highlight, "windows", lambda *args: iter((i, i + 1) for i in range(4)))
+    monkeypatch.setattr(highlight, "options_for", lambda u, a, b, c: [Option(a, a, u[a].start, u[a].end, 90)])
+    monkeypatch.setattr(highlight, "model_review", lambda *args, **kwargs: [clips[args[3]]])
+    def fail(*args, **kwargs):
+        assert len(args[2]) == 4
+        raise OllamaError("invalid global response")
+    monkeypatch.setattr(highlight, "compare_globally", fail)
+    selected, report = highlight.discover(korean_transcript, settings, hw)
+    assert selected == clips[:2]
+    assert report["global_review"] == "fallback"
+    assert report["global_pool_count"] == 4
+    assert report["initial_clip_count"] == 2
+    assert report["fallback_reasons"][-1] == "Global review: invalid global response"
+
+
+def test_global_excerpt_is_bounded_and_grounded():
+    text = "가나다라마바사아자차 " * 100
+    units = [Unit(0, 25, text)]
+    clip = highlight.result_for([Unit(0, 25, "이야기가 끝났습니다.")], Option(0, 0, 0, 25, 85), None)
+    excerpt = highlight.global_excerpt(units, clip)
+    assert excerpt["abbreviated"] is True
+    normalized = " ".join(text.split())
+    assert all(excerpt[key] in normalized for key in ("opening", "middle", "ending"))
+    assert sum(len(excerpt[key]) for key in ("opening", "middle", "ending")) == 360
