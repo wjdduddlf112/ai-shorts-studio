@@ -65,8 +65,10 @@ class Pipeline:
     def _speech_progress(self, fraction: float) -> None:
         self._update(8 + int(fraction * 33), "transcribe")
 
-    def _revision(self, srt_hash: str | None = None) -> str:
+    def _revision(self, srt_hash: str | None = None, srt_mode: str | None = None) -> str:
         data = self.settings.model_dump(mode="json", exclude={"watch"})
+        if srt_mode is not None:
+            data["whisper"]["srt_mode"] = srt_mode
         model = ollama_profile(self.settings, self.hw)
         data["version"] = PIPELINE_VERSION
         if srt_hash is not None:
@@ -89,16 +91,16 @@ class Pipeline:
         except (OSError, ValueError, KeyError, TypeError):
             return False
 
-    def run(self, source: Path, force: bool = False) -> dict:
+    def run(self, source: Path, force: bool = False, *, srt_override: Path | str | None = None) -> dict:
         try:
-            return self._run(source, force)
+            return self._run(source, force, srt_override)
         except Cancelled:
             report = {"source": str(source), "status": "cancelled", "error": None, "clips": [],
                       "finished_at_utc": utc_now()}
             json_write(self.settings.paths.logs / "jobs" / f"cancelled-{uuid4().hex}.json", report)
             return report
 
-    def _run(self, source: Path, force: bool) -> dict:
+    def _run(self, source: Path, force: bool, srt_override: Path | str | None = None) -> dict:
         self._update(2, "inspect")
         source = source.resolve(strict=True)
         if not source.is_file() or source.suffix.lower() not in VIDEO_SUFFIXES:
@@ -113,10 +115,11 @@ class Pipeline:
         if self.settings.highlights.mode == "auto" or self.settings.brand.review_with_ollama:
             installed = Ollama(self.settings.highlights.ollama_url).installed()
             self.hw = replace(self.hw, ollama_running=installed is not None, ollama_models=installed or [])
-        srt = sidecar_for(source, self.settings.whisper.srt_mode)
+        mode = 'whisper' if srt_override == 'whisper' else self.settings.whisper.srt_mode
+        srt = sidecar_for(source, mode, srt_override)
         raw_srt = srt.read_bytes() if srt is not None else None
         srt_hash = hashlib.sha256(raw_srt).hexdigest() if raw_srt is not None else None
-        revision = self._revision(srt_hash)
+        revision = self._revision(srt_hash, mode)
         registry = folders.cache / "jobs" / f"{digest}-{revision}.json"
         lock = file_lock(folders.cache / "locks" / f"{digest}.lock")
         try:
@@ -124,7 +127,7 @@ class Pipeline:
         except OSError as exc:
             raise JobBusy(f"Another process is already working on {source.name}") from exc
         try:
-            report = self._locked(source, digest, snapshot, revision, registry, force, srt, raw_srt)
+            report = self._locked(source, digest, snapshot, revision, registry, force, srt, raw_srt, mode)
             if report["status"] in ("completed", "no_highlights") and self.progress:
                 self.progress(100, "done")
             return report
@@ -132,7 +135,7 @@ class Pipeline:
             lock.__exit__(None, None, None)
 
     def _locked(self, source: Path, digest: str, snapshot: tuple, revision: str,
-                registry: Path, force: bool, srt: Path | None = None, raw_srt: bytes | None = None) -> dict:
+                registry: Path, force: bool, srt: Path | None = None, raw_srt: bytes | None = None, srt_mode: str | None = None) -> dict:
         folders = self.settings.paths
         base = f"{safe_stem(source)}--{digest[:14]}-{revision[:7]}"
         target = folders.output / base
@@ -162,7 +165,7 @@ class Pipeline:
                 staging = Path(temporary)
                 generated = staging / "result"
                 generated.mkdir()
-                self._generate(source, digest, generated, report, srt, raw_srt)
+                self._generate(source, digest, generated, report, srt, raw_srt, srt_mode)
                 if srt is not None and srt.read_bytes() != raw_srt:
                     raise ValueError("SRT가 처리 중 변경되었습니다. 다시 분석하세요.")
                 if file_snapshot(source) != snapshot or digest_file(source) != digest:
@@ -187,16 +190,16 @@ class Pipeline:
         return report
 
     def _generate(self, source: Path, digest: str, target: Path, report: dict,
-                  srt: Path | None = None, raw_srt: bytes | None = None) -> None:
+                  srt: Path | None = None, raw_srt: bytes | None = None, srt_mode: str | None = None) -> None:
         info = probe(source)
         report["source_media"] = info.data()
-        self._update(8, "transcribe")
+        self._update(8, "external_srt" if raw_srt is not None else "transcribe")
         if raw_srt is not None:
             transcript = read_srt(raw_srt, info.duration, self.settings.whisper.language)
             cached = False
             (target / "external.srt").write_bytes(raw_srt)
-        elif self.settings.whisper.srt_mode == "required":
-            raise ValueError("외부 SRT가 필요합니다. 영상과 같은 폴더에 동일한 이름의 SRT를 넣으세요.")
+        elif (srt_mode or self.settings.whisper.srt_mode) == "required":
+            raise ValueError("외부 SRT가 필요합니다. 동일한 이름의 SRT를 넣거나 자막 파일을 직접 연결하세요.")
         else:
             transcript, cached = self.asr.get(source, info, digest)
         json_write(target / "transcript.json", transcript.model_dump(mode="json"))
