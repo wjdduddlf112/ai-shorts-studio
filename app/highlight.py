@@ -389,7 +389,7 @@ def global_excerpt(units: list[Unit], clip: Highlight) -> dict:
 
 
 def compare_globally(ollama: Ollama, model: str, pool: list[Highlight],
-                     units: list[Unit], outline: list[dict], limits: Highlights) -> list[Highlight]:
+                     units: list[Unit], outline: list[dict], limits: Highlights, *, duration_hint: str | None = None) -> list[Highlight]:
     """Choose only qualified candidates, without changing timestamps or inventing text."""
     check()
     offered = {f"c{index + 1}": clip for index, clip in enumerate(pool)}
@@ -410,6 +410,8 @@ invent a hook, or select an excerpt whose missing context is only in the outline
 Abbreviated previews are incomplete: do not infer facts, actions or words not supplied.
 Return only candidate IDs in order, using the schema. Example: {{"picks":["c2","c1"]}}
 """
+    if duration_hint:
+        prompt += f"Optional learned preference: approximately {duration_hint} seconds, ONLY as a tie-break among equally strong excerpts. Never sacrifice completeness, meaning or quality.\n"
     prompt += json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
     response = FinalReview.model_validate(ollama.select(
         model, prompt, FinalReview.model_json_schema(), context_tokens=8192, token_budget=250,
@@ -423,7 +425,7 @@ Return only candidate IDs in order, using the schema. Example: {{"picks":["c2","
     return [offered[key] for key in ids]
 
 
-def discover(transcript: Transcript, settings: Settings, hardware: Hardware) -> tuple[list[Highlight], dict]:
+def discover(transcript: Transcript, settings: Settings, hardware: Hardware, *, duration_hint: str | None = None) -> tuple[list[Highlight], dict]:
     conf = settings.highlights
     model = ollama_profile(settings, hardware)
     active = conf.mode == "auto" and model in hardware.ollama_models
@@ -485,7 +487,7 @@ def discover(transcript: Transcript, settings: Settings, hardware: Hardware) -> 
         pool_count = len(pool)
         if len(pool) >= 2:
             try:
-                selected = compare_globally(ollama, model, pool, units, outline, conf)
+                selected = compare_globally(ollama, model, pool, units, outline, conf, **({"duration_hint": duration_hint} if duration_hint else {}))
                 global_status = "completed"
             except (OllamaError, ValidationError) as exc:
                 LOGGER.warning("Global highlight review failed; keeping initial result: %s", exc)
@@ -495,6 +497,7 @@ def discover(transcript: Transcript, settings: Settings, hardware: Hardware) -> 
         global_status = "skipped_local_model_failures"
     return selected, {"model": model if used_ai else None, "fallback_reasons": problems,
                                     "global_review": global_status, "global_pool_count": pool_count,
+                                    "learned_duration_hint": duration_hint if global_status == "completed" else None,
                                     "initial_clip_count": len(baseline),
                                     "candidate_pool": [clip.model_dump(mode="json") for clip in review_pool],
                                     "timing_source": transcript.timing_source,
