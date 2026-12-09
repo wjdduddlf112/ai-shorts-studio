@@ -538,6 +538,10 @@ class SettingsDialog(QDialog):
             self.device.addItem(title, key)
         self.device.setCurrentIndex(self.device.findData(settings.whisper.device))
         self.ollama = QLineEdit(settings.highlights.ollama_model)
+        self.learn_preferences = QCheckBox("수동 선택 길이 선호도 학습 (로컬)")
+        self.learn_preferences.setChecked(settings.highlights.learn_preferences)
+        self.learn_preferences.setToolTip("직접 변경하여 제작한 후보 길이의 집계만 저장합니다. 대본·영상 경로는 저장하지 않습니다.")
+        self.reset_preferences = QCheckBox("저장 시 학습 기록 초기화")
         self.font = QLineEdit(settings.brand.font_name)
         self.size = QSpinBox()
         self.size.setRange(20, 120)
@@ -585,6 +589,8 @@ class SettingsDialog(QDialog):
         form.addRow("기본 색", self.color_row(self.text_color))
         form.addRow("강조 색", self.color_row(self.accent_color))
         form.addRow(self.review)
+        form.addRow(self.learn_preferences)
+        form.addRow(self.reset_preferences)
         form.addRow("출력 해상도", self.resolution)
         form.addRow("출력 화질", self.quality)
         form.addRow(self.burn_captions)
@@ -622,7 +628,7 @@ class SettingsDialog(QDialog):
         width, height = map(int, self.resolution.currentData().split("x"))
         return {"whisper": {"model": self.model.currentText().strip(), "device": self.device.currentData(),
                             "srt_mode": self.srt_mode.currentData()},
-                "highlights": {"ollama_model": self.ollama.text().strip()},
+                "highlights": {"ollama_model": self.ollama.text().strip(), "learn_preferences": self.learn_preferences.isChecked()},
                 "brand": {"font_name": self.font.text().strip(), "font_size": self.size.value(),
                           "margin_bottom": self.margin.value(), "text_color": self.text_color.text().strip(),
                           "accent_color": self.accent_color.text().strip(),
