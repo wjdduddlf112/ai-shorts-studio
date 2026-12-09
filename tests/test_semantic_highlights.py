@@ -200,3 +200,43 @@ def test_global_excerpt_is_bounded_and_grounded():
     normalized = " ".join(text.split())
     assert all(excerpt[key] in normalized for key in ("opening", "middle", "ending"))
     assert sum(len(excerpt[key]) for key in ("opening", "middle", "ending")) == 360
+
+
+def test_manual_candidate_selection_rejects_invalid_indices():
+    from app.pipeline import select_reviewed_candidates
+    _, clips = _global_fixture()
+    assert select_reviewed_candidates(clips, [2, 0], 2) == [clips[2], clips[0]]
+    for invalid in ([], [True], [-1], [4], [0, 0], [0, 1, 2], (0,)):
+        with pytest.raises(ValueError):
+            select_reviewed_candidates(clips, invalid, 2)
+
+
+def test_manual_candidate_review_cancel_preserves_automatic_job(settings, hardware, tmp_path, monkeypatch):
+    from app import pipeline as module
+    source = tmp_path / "video.mp4"
+    source.write_bytes(b"video")
+    srt = source.with_suffix(".srt")
+    srt.write_text("1\n00:00:00,000 --> 00:00:22,000\n영상의 중요한 내용을 설명합니다.\n", encoding="utf-8")
+    class MediaStub:
+        duration = 22
+        def data(self):
+            return {"duration": self.duration}
+    monkeypatch.setattr(module, "probe", lambda _: MediaStub())
+    _, clips = _global_fixture()
+    candidate = clips[0]
+    monkeypatch.setattr(module, "discover", lambda *args: ([], {"candidate_pool": [candidate.model_dump(mode="json")]}))
+    pipe = module.Pipeline(settings, hardware)
+    original = pipe.run(source)
+    assert original["status"] == "no_highlights"
+    seen = []
+    def cancel(path, pool, defaults, limit):
+        seen.append((path, len(pool), defaults, limit))
+        return None
+    pipe.candidate_selector = cancel
+    result = pipe.run(source)
+    assert result["status"] == "cancelled"
+    assert seen == [(source.resolve(), 1, (), settings.highlights.max_clips)]
+    assert not result["output"]
+    pipe.candidate_selector = None
+    assert pipe.run(source)["skipped_duplicate"]
+    assert pipe.run(source)["output"] == original["output"]

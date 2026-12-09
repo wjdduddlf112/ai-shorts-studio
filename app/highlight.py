@@ -476,11 +476,12 @@ def discover(transcript: Transcript, settings: Settings, hardware: Hardware) -> 
         rule_windows += 1
         collected.extend(result_for(units, option, None) for option in shortlist(options))
     baseline = rank(collected, conf, units)
+    review_pool = rank(collected, conf, units, max_results=GLOBAL_POOL_LIMIT)
     selected = baseline
     global_status = "not_needed"
     pool_count = 0
     if used_ai and active and any(clip.method == "ollama" for clip in baseline):
-        pool = rank(collected, conf, units, max_results=GLOBAL_POOL_LIMIT)
+        pool = review_pool
         pool_count = len(pool)
         if len(pool) >= 2:
             try:
@@ -495,6 +496,7 @@ def discover(transcript: Transcript, settings: Settings, hardware: Hardware) -> 
     return selected, {"model": model if used_ai else None, "fallback_reasons": problems,
                                     "global_review": global_status, "global_pool_count": pool_count,
                                     "initial_clip_count": len(baseline),
+                                    "candidate_pool": [clip.model_dump(mode="json") for clip in review_pool],
                                     "timing_source": transcript.timing_source,
                                     "mode": conf.mode, "local_review_ran": used_ai,
                                     "reviewed_windows": reviewed_windows, "rule_windows": rule_windows,

@@ -7,12 +7,13 @@ import re
 import sys
 import time
 from pathlib import Path
+from threading import Event
 from subprocess import TimeoutExpired
 
 from PySide6.QtCore import QCoreApplication, QEvent, QSettings, QThread, QTimer, Qt, QUrl, Signal
 from PySide6.QtGui import QDesktopServices, QFont, QFontDatabase, QFontMetrics, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
-    QApplication, QComboBox, QFileDialog, QFrame, QHBoxLayout, QListWidget, QListWidgetItem, QMainWindow,
+    QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QScrollArea, QFileDialog, QFrame, QHBoxLayout, QListWidget, QListWidgetItem, QMainWindow,
     QInputDialog, QMessageBox, QProgressBar, QSplitter, QStackedWidget, QVBoxLayout, QWidget,
 )
 
@@ -38,10 +39,77 @@ from app.youtube_download import download
 from app.youtube_publish import Metadata, Post, Publisher, metadata_for, saved_post, apply_posting_template
 
 LOGGER = logging.getLogger(__name__)
-STAGES = {"inspect": "영상 확인", "transcribe": "AI 음성 분석", "external_srt": "외부 SRT 읽는 중", "review": "자막 검토", "highlight": "하이라이트 선정",
+STAGES = {"inspect": "영상 확인", "transcribe": "AI 음성 분석", "external_srt": "외부 SRT 읽는 중", "review": "자막 검토", "highlight": "하이라이트 선정", "candidate_review": "쇼츠 후보 검토",
           "titles": "AI 제목 생성", "layout": "화면 구성", "render": "영상 렌더링", "done": "완료", "download": "YouTube 다운로드",
           "download_merge": "영상·음성 합치는 중", "upload": "YouTube 업로드", "metadata": "게시 정보 작성", "update_download": "업데이트 설치 파일 다운로드"}
 RESULTS = {"completed": "완료", "no_highlights": "추천 구간 없음", "failed": "오류", "cancelled": "사용자 중단"}
+
+
+class CandidateRequest:
+    def __init__(self, source, pool, defaults, limit):
+        self.source, self.pool, self.defaults, self.limit = source, pool, defaults, limit
+        self.selection = None
+        self.done = Event()
+
+
+class CandidateDialog(QDialog):
+    def __init__(self, request, parent=None):
+        super().__init__(parent)
+        self.request = request
+        self.setWindowTitle("쇼츠 후보 검토")
+        self.resize(720, 620)
+        layout = QVBoxLayout(self)
+        heading = label(request.source.name, "title")
+        heading.setWordWrap(True)
+        layout.addWidget(heading)
+        layout.addWidget(label(f"제작할 구간을 최대 {request.limit}개 선택하세요. 자동 추천은 미리 선택됩니다.", "muted"))
+        layout.addWidget(label("구간 검토 모드에서는 자동 업로드하지 않습니다.", "muted"))
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        body = QWidget()
+        rows = QVBoxLayout(body)
+        self.checks = []
+        for i, clip in enumerate(request.pool):
+            mark = " · 자동 추천" if i in request.defaults else ""
+            kind = "AI 평가" if clip.method == "ollama" else "규칙 평가"
+            checkbox = QCheckBox(f"{clip.start:.1f}–{clip.end:.1f}초 · {clip.score:.1f}점 · {kind}{mark}")
+            checkbox.setChecked(i in request.defaults)
+            self.checks.append(checkbox)
+            rows.addWidget(checkbox)
+            preview = label(clip.summary or clip.title)
+            preview.setWordWrap(True)
+            rows.addWidget(preview)
+            reason = label(clip.reason, "muted")
+            reason.setWordWrap(True)
+            rows.addWidget(reason)
+            rows.addWidget(divider())
+        rows.addStretch(1)
+        scroll.setWidget(body)
+        layout.addWidget(scroll, 1)
+        self.count = label("", "muted")
+        layout.addWidget(self.count)
+        controls = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+        self.proceed = controls.button(QDialogButtonBox.StandardButton.Ok)
+        self.proceed.setText("선택한 쇼츠 제작")
+        controls.button(QDialogButtonBox.StandardButton.Cancel).setText("이번 영상 취소")
+        controls.accepted.connect(self.accept)
+        controls.rejected.connect(self.reject)
+        layout.addWidget(controls)
+        for checkbox in self.checks:
+            checkbox.toggled.connect(self.update_selection)
+        self.update_selection()
+
+    def selected_indices(self):
+        return [i for i, checkbox in enumerate(self.checks) if checkbox.isChecked()]
+
+    def update_selection(self):
+        count = len(self.selected_indices())
+        self.count.setText(f"선택 {count} / {self.request.limit}개")
+        self.proceed.setEnabled(1 <= count <= self.request.limit)
+
+    def accept(self):
+        if 1 <= len(self.selected_indices()) <= self.request.limit:
+            super().accept()
 
 
 class Task(QThread):
@@ -50,6 +118,7 @@ class Task(QThread):
     reported = Signal(object, object)
     failed = Signal(str)
     notice = Signal(str, bool)
+    candidate_requested = Signal(object)
 
     def __init__(self, operation, parent):
         super().__init__(parent)
@@ -57,6 +126,14 @@ class Task(QThread):
         self.result = None
         self.ok = False
         self.cancellation = Cancellation()
+
+    def choose_candidates(self, source, pool, defaults, limit):
+        request = CandidateRequest(source, pool, defaults, limit)
+        self.candidate_requested.emit(request)
+        while not request.done.wait(0.1):
+            check()
+        check()
+        return request.selection
 
     def run(self):
         try:
@@ -151,6 +228,8 @@ class StudioWindow(QMainWindow):
         self.studio_button = button("YouTube Studio")
         self.start_button = button("AI 분석 시작", primary=True)
         self.start_button.setEnabled(False)
+        self.review_candidates = QCheckBox("렌더링 전 쇼츠 후보 검토")
+        self.review_candidates.setToolTip("선택한 영상의 추천 후보를 확인하고 제작할 구간을 고릅니다. 이 모드에서는 자동 업로드하지 않습니다.")
         self.watch_button = button("자동 처리")
         self.watch_button.setCheckable(True)
         self.watch_button.setToolTip("input 폴더에 복사가 끝난 영상을 자동으로 처리합니다.")
@@ -278,6 +357,7 @@ class StudioWindow(QMainWindow):
             srt_row.addWidget(control)
         left_layout.addLayout(srt_row)
         left_layout.addWidget(self.srt_status)
+        left_layout.addWidget(self.review_candidates)
         left_layout.addWidget(self.start_button)
         left_layout.addWidget(divider())
         left_layout.addWidget(label("생성된 쇼츠", "title"))
@@ -923,6 +1003,7 @@ class StudioWindow(QMainWindow):
         idle = self.task is None
         self.stop_button.setEnabled(not idle and not self.task.cancellation.requested and not self.confirming_stop)
         self.start_button.setEnabled(idle and not self.watch_button.isChecked() and bool(self.pending()))
+        self.review_candidates.setEnabled(idle and not self.watch_button.isChecked())
         self.settings_button.setEnabled(idle and not self.watch_button.isChecked())
         self.update_button.setEnabled(idle and not self.watch_button.isChecked())
         self.brand_button.setEnabled(idle and not self.watch_button.isChecked())
@@ -944,6 +1025,7 @@ class StudioWindow(QMainWindow):
         task.source.connect(self.source_started, queued)
         task.reported.connect(self.report_received, queued)
         task.failed.connect(self.task_error, queued)
+        task.candidate_requested.connect(self.show_candidate_review, queued)
         task.notice.connect(lambda text, error: self.set_status(text, error) if not task.cancellation.requested else None, queued)
         task.finished.connect(lambda: self.task_finished(task, on_result), queued)
         task.finished.connect(task.deleteLater)
@@ -956,6 +1038,23 @@ class StudioWindow(QMainWindow):
         if self.watch_button.isChecked():
             self.watch_button.setChecked(False)
         self.set_status(message, True)
+
+    def show_candidate_review(self, request):
+        task = self.task
+        if task is None or task.cancellation.requested:
+            request.done.set()
+            return
+        dialog = CandidateDialog(request, self)
+        timer = QTimer(dialog)
+        timer.timeout.connect(lambda: dialog.reject() if task.cancellation.requested else None)
+        timer.start(100)
+        try:
+            if dialog.exec() and not task.cancellation.requested:
+                request.selection = dialog.selected_indices()
+        finally:
+            timer.stop()
+            request.done.set()
+            dialog.deleteLater()
 
     def start_queue(self):
         paths = self.pending()
@@ -971,11 +1070,16 @@ class StudioWindow(QMainWindow):
             self.set_status("원본 영상이 변경된 SRT 연결을 다시 확인하세요.", True)
             return
         links = {path: self.srt_links.get(path) for path in paths}
+        manual_review = self.review_candidates.isChecked()
+        if manual_review:
+            posting["enabled"] = False
         self.set_status("분석 준비 중" + (f" · SRT 재확인 필요 {len(stale)}개 제외" if stale else ""))
         self.progress.setValue(0)
 
         def work(task):
             pipeline = build_pipeline(settings, task.progress.emit)
+            if manual_review:
+                pipeline.candidate_selector = task.choose_candidates
             for path in paths:
                 check()
                 self.process_source(task, pipeline, path, settings, posting, links[path])

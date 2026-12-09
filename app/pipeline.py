@@ -27,11 +27,11 @@ from app.transcription import Transcriber, model_identity
 from app.timeline import editing_plan
 from app.title_candidates import title_candidates
 from app.validation import (
-    VIDEO_SUFFIXES, digest_file, file_lock, file_snapshot, json_read, json_write, safe_stem,
+    Highlight, VIDEO_SUFFIXES, digest_file, file_lock, file_snapshot, json_read, json_write, safe_stem,
 )
 
 LOGGER = logging.getLogger(__name__)
-PIPELINE_VERSION = 12
+PIPELINE_VERSION = 13
 Progress = Callable[[int, str], None]
 
 
@@ -48,11 +48,20 @@ def videos_in(path: Path) -> list[Path]:
                    and file.suffix.lower() in VIDEO_SUFFIXES), key=lambda p: p.name.casefold())
 
 
+def select_reviewed_candidates(pool: list[Highlight], indices: list[int], limit: int) -> list[Highlight]:
+    if (not isinstance(indices, list) or not 1 <= len(indices) <= limit
+            or any(type(i) is not int or not 0 <= i < len(pool) for i in indices)
+            or len(set(indices)) != len(indices)):
+        raise ValueError("잘못된 쇼츠 후보 선택입니다.")
+    return [pool[i] for i in indices]
+
+
 class Pipeline:
     def __init__(self, settings: Settings, hardware: Hardware, progress: Progress | None = None):
         self.settings = settings
         self.hw = hardware
         self.progress = progress
+        self.candidate_selector = None
         self.asr = Transcriber(settings, hardware, self._speech_progress if progress else None)
         for path in (settings.paths.output, settings.paths.cache, settings.paths.logs):
             path.mkdir(parents=True, exist_ok=True)
@@ -71,6 +80,8 @@ class Pipeline:
             data["whisper"]["srt_mode"] = srt_mode
         model = ollama_profile(self.settings, self.hw)
         data["version"] = PIPELINE_VERSION
+        if self.candidate_selector is not None:
+            data["manual_candidate_review"] = True
         if srt_hash is not None:
             data["external_srt_sha256"] = srt_hash
         data["whisper_resolved"] = model_identity(self.asr.model)
@@ -127,7 +138,7 @@ class Pipeline:
         except OSError as exc:
             raise JobBusy(f"Another process is already working on {source.name}") from exc
         try:
-            report = self._locked(source, digest, snapshot, revision, registry, force, srt, raw_srt, mode)
+            report = self._locked(source, digest, snapshot, revision, registry, force or self.candidate_selector is not None, srt, raw_srt, mode)
             if report["status"] in ("completed", "no_highlights") and self.progress:
                 self.progress(100, "done")
             return report
@@ -218,6 +229,18 @@ class Pipeline:
         report["subtitle_review"] = corrections
         self._update(51, "highlight")
         clips, review = discover(reviewed, self.settings, self.hw)
+        if self.candidate_selector is not None:
+            pool = [Highlight.model_validate(item) for item in review.get("candidate_pool", [])]
+            if pool:
+                self._update(53, "candidate_review")
+                recommended = [(clip.start, clip.end) for clip in clips]
+                defaults = [i for i, clip in enumerate(pool) if (clip.start, clip.end) in recommended]
+                indices = self.candidate_selector(source, tuple(clip.model_copy(deep=True) for clip in pool), tuple(defaults), self.settings.highlights.max_clips)
+                check()
+                if indices is None:
+                    raise Cancelled("후보 선택 취소")
+                clips = select_reviewed_candidates(pool, indices, self.settings.highlights.max_clips)
+                review["manual_review"] = {"selected_indices": indices, "recommended_indices": defaults}
         report["highlights"] = review | {
             "methods": sorted({clip.method for clip in clips}),
             "reason": None if clips else ("no_speech" if not transcript.segments else "no_qualified_highlights"),
