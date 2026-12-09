@@ -64,6 +64,7 @@ class Highlights(ConfigModel):
     mode: Literal["auto", "rules"] = "auto"
     ollama_url: str = "http://127.0.0.1:11434"
     ollama_model: str = "auto"
+    learn_preferences: bool = False
     timeout_seconds: int = Field(180, ge=1, le=1800)
     max_clips: int = Field(5, ge=1, le=5)
     min_seconds: float = Field(15, ge=15, le=90)
