@@ -240,3 +240,22 @@ def test_manual_candidate_review_cancel_preserves_automatic_job(settings, hardwa
     pipe.candidate_selector = None
     assert pipe.run(source)["skipped_duplicate"]
     assert pipe.run(source)["output"] == original["output"]
+
+
+@pytest.mark.parametrize("vram,ram,installed,expected", [
+    (0, 8, ["qwen2.5:1.5b", "qwen2.5:3b", "qwen2.5:7b"], "qwen2.5:1.5b"),
+    (4096, 8, ["qwen2.5:1.5b", "qwen2.5:3b", "qwen2.5:7b"], "qwen2.5:3b"),
+    (0, 16, ["qwen2.5:1.5b", "qwen2.5:3b"], "qwen2.5:3b"),
+    (8192, 16, ["qwen2.5:1.5b", "qwen2.5:3b", "qwen2.5:7b"], "qwen2.5:7b"),
+    (8192, 16, ["qwen2.5:3b"], "qwen2.5:3b"),
+    (4096, 8, ["qwen2.5:1.5b"], "qwen2.5:1.5b"),
+    (4096, 8, [], "qwen2.5:1.5b"),
+    (8192, 16, [], "qwen2.5:7b"),
+])
+def test_auto_model_memory_preferences(settings, hardware, vram, ram, installed, expected):
+    from app.hardware import ollama_profile
+    settings.highlights.ollama_model = "auto"
+    hw = replace(hardware, vram_mib=vram, ram_gib=ram, ollama_models=installed)
+    assert ollama_profile(settings, hw) == expected
+    settings.highlights.ollama_model = "custom:local"
+    assert ollama_profile(settings, hw) == "custom:local"
