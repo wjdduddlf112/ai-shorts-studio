@@ -18,6 +18,7 @@ CASES = [
     "test_preferences_preserve_existing_config_and_validate_colors",
     "test_watch_reuses_stability_checks_and_stops",
     "test_edited_caption_keeps_words_when_reflowing",
+    "test_caption_tools_and_manual_line_breaks",
     "test_youtube_upload_button_and_local_readiness",
     "test_clip_upload_state_and_studio_shortcut",
     "test_in_app_update_check_and_confirmed_download",
