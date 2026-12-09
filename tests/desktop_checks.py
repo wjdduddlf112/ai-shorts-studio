@@ -25,7 +25,7 @@ from app.desktop_brand import BrandDialog, BrandPresets
 from app.config import Region
 from app.desktop_widgets import SettingsDialog, apply_preferences
 from app.desktop_youtube import DownloadDialog, PublishDialog
-from app.editing import Edit, Caption, edited_cues
+from app.editing import Edit, Caption, edited_cues, replace_caption_text
 from app.media import command, probe
 from app.validation import digest_file, json_read, json_write
 from app.youtube_publish import Metadata
@@ -856,3 +856,42 @@ def test_candidate_review_dialog_selection_and_worker_handoff(window, tmp_path, 
                   completed.append)
     until(lambda: window.task is None and len(completed) == 2)
     assert completed[-1] is None
+
+
+def test_caption_tools_and_manual_line_breaks(window, settings, tmp_path, film, korean_transcript):
+    from PySide6.QtCore import QItemSelectionModel
+    put_job(settings, tmp_path, film, korean_transcript)
+    window.refresh_results()
+    editor = window.editor
+    editor.replace_caption_rows([{"start": 0.5, "end": 2.0, "text": "첫 번째 문장 두 번째 문장"}])
+    original = editor.caption_rows()
+    editor.cues.selectRow(0)
+    editor.caption_split_button.click()
+    parts = editor.edit().captions
+    assert len(parts) == 2 and parts[0].start == 0.5 and parts[-1].end == 2.0
+    assert parts[0].end == parts[1].start
+    assert " ".join(part.text for part in parts) == original[0]["text"]
+    editor.caption_undo_button.click()
+    assert editor.caption_rows() == original
+    editor.cues.selectRow(0)
+    editor.caption_split_button.click()
+    model = editor.cues.selectionModel()
+    for row in (0, 1):
+        model.select(editor.cues.model().index(row, 0),
+                     QItemSelectionModel.SelectionFlag.Select | QItemSelectionModel.SelectionFlag.Rows)
+    assert editor.caption_merge_button.isEnabled()
+    editor.caption_merge_button.click()
+    assert editor.edit().captions == [Caption.model_validate(original[0])]
+    editor.caption_undo_button.click()
+    assert len(editor.edit().captions) == 2
+    edited, count = replace_caption_text(editor.edit().captions, "문장", "발언")
+    assert count == 2 and [(x.start, x.end) for x in edited] == [(x.start, x.end) for x in editor.edit().captions]
+    editor.replace_caption_rows([{"start": 0.5, "end": 2.0, "text": "첫 줄\n둘째 줄"}])
+    cues = edited_cues(editor.edit(), 20)
+    assert len(cues) == 1 and cues[0].lines == ("첫 줄", "둘째 줄")
+    assert cues[0].start == 0.5 and cues[0].end == 2.0
+    editor.cues.item(0, 2).setText("수동 변경")
+    assert not editor.caption_undo_button.isEnabled()
+    window.clips.setCurrentRow(1)
+    assert not editor.caption_undo_button.isEnabled()
+    assert editor.edit().captions[0].text == "기존 자막입니다."

@@ -4,7 +4,7 @@
 
 ## Windows 데스크톱
 
-1. GitHub Releases에서 `AI-Shorts-Studio-0.8.0-win-x64.exe`를 내려받아 실행합니다. 설치 프로그램은 사용자 계정의 `%LOCALAPPDATA%\Programs\AI Shorts Studio`에 설치합니다. 기존 설치를 업데이트할 때는 앱을 닫고 같은 폴더에 설치하세요. 설정, 입출력 영상, 모델, 캐시와 로컬 채널 인증을 보존합니다. EXE는 코드 서명 없이 제공되며, 함께 제공되는 SHA-256으로 확인할 수 있습니다. [GitHub Releases](https://github.com/wjdduddlf112/ai-shorts-studio/releases/latest)
+1. GitHub Releases에서 `AI-Shorts-Studio-0.8.1-win-x64.exe`를 내려받아 실행합니다. 설치 프로그램은 사용자 계정의 `%LOCALAPPDATA%\Programs\AI Shorts Studio`에 설치합니다. 기존 설치를 업데이트할 때는 앱을 닫고 같은 폴더에 설치하세요. 설정, 입출력 영상, 모델, 캐시와 로컬 채널 인증을 보존합니다. EXE는 코드 서명 없이 제공되며, 함께 제공되는 SHA-256으로 확인할 수 있습니다. [GitHub Releases](https://github.com/wjdduddlf112/ai-shorts-studio/releases/latest)
 2. 완료 화면이나 시작 메뉴에서 **AI Shorts Studio**를 실행합니다. 첫 실행은 Windows App Installer의 `winget`으로 필요한 Python·FFmpeg·Ollama를 설치하고, 메모리와 CUDA 상태에 맞는 Whisper·Ollama 모델을 준비합니다. 처음에는 인터넷 연결과 모델을 내려받을 디스크 공간이 필요합니다. 호환 CUDA를 쓸 수 없으면 Whisper는 CPU로 동작합니다.
 3. 시작 메뉴의 **AI Shorts Studio Diagnose**로 도구·GPU 상태를 확인하고, **AI Shorts Studio Repair**로 설치를 복구할 수 있습니다. 복구 작업은 입력 영상, 생성된 쇼츠, 캐시와 모델을 보존합니다. 설치·복구 로그는 설치 폴더의 `logs/windows-bootstrap.log`에 기록됩니다.
 
@@ -17,7 +17,7 @@ powershell -ExecutionPolicy Bypass -File scripts/setup.ps1 -Desktop
 - 영상이나 폴더를 드래그 앤 드롭하거나 선택한 뒤 **AI 분석 시작**을 누릅니다. **자동 처리**를 켜면 설정된 `input` 폴더를 감시합니다.
 - **생성된 쇼츠**에서 영상을 골라 재생합니다. 제목, 원본 기준 시작·종료 시각, 자막, 화면 구성을 수정하고 **선택 쇼츠 재렌더링**을 누릅니다. 편집본은 해당 작업의 `edits/`에 새 버전으로 저장됩니다.
 - **편집 강도**로 무음과 인접한 완전 반복 발언의 자동 정리를 조절합니다. **속도**에서 자동 추천 또는 1.00~1.50배속을 선택합니다. 도입부 확대와 자막 강조도 선택할 수 있습니다. 편집 표는 원본 시간, MP4·SRT·ASS는 출력 시간을 표시합니다. 미리보기 위에 하이라이트 선정 방식과 적용·추천 속도가 표시됩니다.
-- 범위를 늘렸다면 **구간 자막 불러오기**로 원본 대본에서 새 범위의 자막을 채울 수 있습니다. 이 동작은 편집 표의 자막을 교체합니다.
+- 범위를 늘렸다면 **구간 자막 불러오기**로 원본 대본에서 새 범위의 자막을 채울 수 있습니다. 이 동작은 편집 표의 자막을 교체합니다. **문구·줄바꿈**, **분할**, **병합**, **찾기·바꾸기**로 현재 쇼츠 자막을 수정할 수 있습니다. 분할 시각은 문구 길이로 추정하며 표에서 조정합니다. 연속 자막을 병합하면 사이의 무음도 포함됩니다. 두 줄 이내의 안전 폭에 맞는 수동 줄바꿈은 재렌더링에 유지되며 초과하면 자동 재배치합니다. **편집 취소**는 직전 자막 도구 작업이나 구간 불러오기를 되돌립니다(이후 직접 수정 시 취소 기록 해제). 원본 영상, 외부 SRT 및 다른 쇼츠는 수정하지 않습니다.
 - **설정**에서 Whisper·Ollama 모델, 연산 장치, 자막 글꼴·색·여백을 바꿀 수 있습니다. 설정은 GUI에 저장됩니다. 실행 오류는 `logs/desktop.log`에서 확인하세요.
 
 직접 실행하려면 `.\.venv\Scripts\python.exe -m app.desktop`를 사용하세요. GUI 의존성은 `-Desktop`을 지정할 때만 설치됩니다.

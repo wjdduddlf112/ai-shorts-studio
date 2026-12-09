@@ -292,7 +292,7 @@ class Pipeline:
                 "options": self.settings.edit.model_dump(), "timeline": timeline.data(),
                 "branding": branding.data(brand),
                 "captions": [{"start": round(cue.start + clip.start, 3), "end": round(cue.end + clip.start, 3),
-                              "text": " ".join(cue.lines)} for cue in source_cues],
+                              "text": "\n".join(cue.lines)} for cue in source_cues],
             })
             def encoding(fraction: float) -> None:
                 self._update(57 + int(40 * (index - 1 + fraction) / len(clips)), "render")
