@@ -17,6 +17,7 @@ from app.config import Settings
 from app.hardware import Hardware, ollama_profile
 from app.external_srt import read_srt, sidecar_for
 from app.highlight import discover
+from app import review_preferences
 from app.layout import choose
 from app.local_llm import Ollama
 from app.media import probe
@@ -31,7 +32,7 @@ from app.validation import (
 )
 
 LOGGER = logging.getLogger(__name__)
-PIPELINE_VERSION = 13
+PIPELINE_VERSION = 14
 Progress = Callable[[int, str], None]
 
 
@@ -62,6 +63,7 @@ class Pipeline:
         self.hw = hardware
         self.progress = progress
         self.candidate_selector = None
+        self.duration_hint = None
         self.asr = Transcriber(settings, hardware, self._speech_progress if progress else None)
         for path in (settings.paths.output, settings.paths.cache, settings.paths.logs):
             path.mkdir(parents=True, exist_ok=True)
@@ -80,6 +82,8 @@ class Pipeline:
             data["whisper"]["srt_mode"] = srt_mode
         model = ollama_profile(self.settings, self.hw)
         data["version"] = PIPELINE_VERSION
+        if self.duration_hint:
+            data["learned_duration_hint"] = self.duration_hint
         if self.candidate_selector is not None:
             data["manual_candidate_review"] = True
         if srt_hash is not None:
@@ -130,6 +134,8 @@ class Pipeline:
         srt = sidecar_for(source, mode, srt_override)
         raw_srt = srt.read_bytes() if srt is not None else None
         srt_hash = hashlib.sha256(raw_srt).hexdigest() if raw_srt is not None else None
+        self.duration_hint = (review_preferences.hint(review_preferences.load(folders.cache))
+                              if self.settings.highlights.learn_preferences else None)
         revision = self._revision(srt_hash, mode)
         registry = folders.cache / "jobs" / f"{digest}-{revision}.json"
         lock = file_lock(folders.cache / "locks" / f"{digest}.lock")
@@ -188,6 +194,15 @@ class Pipeline:
                 with commit():
                     os.replace(generated, target)
             json_write(registry, {"directory": target.name})
+            if self.settings.highlights.learn_preferences and report["status"] == "completed":
+                feedback = report.get("highlights", {}).get("manual_review")
+                if feedback:
+                    try:
+                        pool = [Highlight.model_validate(item) for item in report["highlights"]["candidate_pool"]]
+                        review_preferences.record(folders.cache, pool, feedback["selected_indices"],
+                                                  feedback["recommended_indices"])
+                    except (OSError, ValueError, KeyError) as exc:
+                        LOGGER.warning("Unable to save local selection preferences: %s", exc)
         except Cancelled:
             report.update(status="cancelled", error=None, clips=[], output=None, finished_at_utc=utc_now(),
                           elapsed_seconds=round(time.perf_counter() - clock, 3))
@@ -228,7 +243,7 @@ class Pipeline:
             reviewed, corrections = review_subtitles(transcript, self.settings, self.hw)
         report["subtitle_review"] = corrections
         self._update(51, "highlight")
-        clips, review = discover(reviewed, self.settings, self.hw)
+        clips, review = discover(reviewed, self.settings, self.hw, **({"duration_hint": self.duration_hint} if self.duration_hint else {}))
         if self.candidate_selector is not None:
             pool = [Highlight.model_validate(item) for item in review.get("candidate_pool", [])]
             if pool:

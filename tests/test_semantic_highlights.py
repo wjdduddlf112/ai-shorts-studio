@@ -259,3 +259,38 @@ def test_auto_model_memory_preferences(settings, hardware, vram, ram, installed,
     assert ollama_profile(settings, hw) == expected
     settings.highlights.ollama_model = "custom:local"
     assert ollama_profile(settings, hw) == "custom:local"
+
+
+def test_local_preference_learning_is_opt_in_bounded_and_resettable(settings, tmp_path):
+    from app import review_preferences as pref
+    _, clips = _global_fixture()
+    short = clips[0].model_copy(update={"start": 0, "end": 22})
+    long = clips[1].model_copy(update={"start": 50, "end": 100})
+    pool = [short, long]
+    assert settings.highlights.learn_preferences is False
+    assert pref.hint(pref.load(tmp_path)) is None
+    assert not pref.record(tmp_path, pool, [0], [0])
+    assert not (tmp_path / pref.KEY).exists()
+    for _ in range(3):
+        assert pref.record(tmp_path, pool, [1], [0])
+    profile = pref.load(tmp_path)
+    assert profile == {"reviews": 3, "chosen": [0, 0, 3, 0], "offered": [3, 0, 3, 0]}
+    assert pref.hint(profile) == "45–60"
+    assert set(profile) == {"reviews", "chosen", "offered"}
+    pref.reset(tmp_path)
+    assert pref.hint(pref.load(tmp_path)) is None
+    assert not (tmp_path / pref.KEY).exists()
+    (tmp_path / pref.KEY).write_text('{"reviews":true}', encoding="utf-8")
+    assert pref.load(tmp_path) == pref.empty()
+
+
+def test_global_duration_hint_is_only_soft_preference(settings):
+    units, clips = _global_fixture()
+    class Model:
+        def select(self, model, prompt, schema, **kwargs):
+            assert "45–60 seconds" in prompt
+            assert "ONLY as a tie-break" in prompt
+            assert "Never sacrifice completeness" in prompt
+            return {"picks": ["c1"]}
+    assert highlight.compare_globally(Model(), "local", clips, units, [], settings.highlights,
+                                      duration_hint="45–60") == [clips[0]]

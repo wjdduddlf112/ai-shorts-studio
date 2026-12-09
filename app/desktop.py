@@ -30,6 +30,7 @@ from app.hardware import inspect, ollama_profile
 from app.local_llm import Ollama
 from app.title_candidates import title_candidates
 from app.pipeline import Pipeline, videos_in
+from app import review_preferences
 from app.media import probe
 from app.youtube_auth import NetworkError, YouTubeError
 from app.validation import VIDEO_SUFFIXES, Transcript, file_snapshot, json_read, json_write
@@ -1524,6 +1525,12 @@ class StudioWindow(QMainWindow):
         dialog = SettingsDialog(self.settings, self)
         try:
             if dialog.exec() and dialog.saved:
+                if dialog.reset_preferences.isChecked():
+                    try:
+                        review_preferences.reset(self.settings.paths.cache)
+                    except OSError as exc:
+                        self.set_status(f"학습 기록 초기화 실패: {exc}", True)
+                        return
                 self.settings = dialog.saved
                 preferences = dialog.values()
                 if self.brand_presets.active in self.brand_presets.entries:
