@@ -137,13 +137,21 @@ def whisper_profile(settings: Settings, hardware: Hardware) -> tuple[str, str, s
 
 
 def ollama_profile(settings: Settings, hardware: Hardware) -> str:
+    """Prefer an installed local model appropriate to the machine's memory.
+    
+    Explicit model choices remain untouched; auto never downloads a model.
+    Retain legacy defaults when no supported model is installed.
+    """
     requested = settings.highlights.ollama_model
     if requested != "auto":
         return requested
-    small, large = "qwen2.5:1.5b", "qwen2.5:7b"
-    preferred = large if hardware.vram_mib >= 8000 and hardware.ram_gib >= 8 else small
-    available = hardware.ollama_models
-    for name in (preferred, small, large):
-        if name in available:
-            return name
-    return preferred
+    small, medium, large = "qwen2.5:1.5b", "qwen2.5:3b", "qwen2.5:7b"
+    available = set(hardware.ollama_models)
+    if hardware.vram_mib >= 8000 and hardware.ram_gib >= 8:
+        order = (large, medium, small)
+    elif hardware.ram_gib >= 8 and (hardware.vram_mib >= 4000 or hardware.ram_gib >= 16):
+        order = (medium, small, large)
+    else:
+        order = (small, medium, large)
+    return next((name for name in order if name in available),
+                large if order[0] == large else small)
