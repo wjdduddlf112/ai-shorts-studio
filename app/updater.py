@@ -15,7 +15,7 @@ from app.cancel import check, commit
 REPO = "wjdduddlf112/ai-shorts-studio"
 API = f"https://api.github.com/repos/{REPO}/releases/latest"
 BASE = f"https://github.com/{REPO}/releases"
-SOURCE_VERSION = "0.7.1"
+SOURCE_VERSION = "0.8.0"
 MAX_INSTALLER = 150 * 1024 * 1024
 HOSTS = {"api.github.com", "github.com", "release-assets.githubusercontent.com", "objects.githubusercontent.com"}
 VERSION = re.compile(r"v?(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})")
