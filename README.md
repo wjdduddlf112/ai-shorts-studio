@@ -4,7 +4,7 @@
 
 ## Windows 데스크톱
 
-1. GitHub Releases에서 `AI-Shorts-Studio-0.7.1-win-x64.exe`를 내려받아 실행합니다. 설치 프로그램은 사용자 계정의 `%LOCALAPPDATA%\Programs\AI Shorts Studio`에 설치합니다. 기존 설치를 업데이트할 때는 앱을 닫고 같은 폴더에 설치하세요. 설정, 입출력 영상, 모델, 캐시와 로컬 채널 인증을 보존합니다. EXE는 코드 서명 없이 제공되며, 함께 제공되는 SHA-256으로 확인할 수 있습니다. [GitHub Releases](https://github.com/wjdduddlf112/ai-shorts-studio/releases/latest)
+1. GitHub Releases에서 `AI-Shorts-Studio-0.8.0-win-x64.exe`를 내려받아 실행합니다. 설치 프로그램은 사용자 계정의 `%LOCALAPPDATA%\Programs\AI Shorts Studio`에 설치합니다. 기존 설치를 업데이트할 때는 앱을 닫고 같은 폴더에 설치하세요. 설정, 입출력 영상, 모델, 캐시와 로컬 채널 인증을 보존합니다. EXE는 코드 서명 없이 제공되며, 함께 제공되는 SHA-256으로 확인할 수 있습니다. [GitHub Releases](https://github.com/wjdduddlf112/ai-shorts-studio/releases/latest)
 2. 완료 화면이나 시작 메뉴에서 **AI Shorts Studio**를 실행합니다. 첫 실행은 Windows App Installer의 `winget`으로 필요한 Python·FFmpeg·Ollama를 설치하고, 메모리와 CUDA 상태에 맞는 Whisper·Ollama 모델을 준비합니다. 처음에는 인터넷 연결과 모델을 내려받을 디스크 공간이 필요합니다. 호환 CUDA를 쓸 수 없으면 Whisper는 CPU로 동작합니다.
 3. 시작 메뉴의 **AI Shorts Studio Diagnose**로 도구·GPU 상태를 확인하고, **AI Shorts Studio Repair**로 설치를 복구할 수 있습니다. 복구 작업은 입력 영상, 생성된 쇼츠, 캐시와 모델을 보존합니다. 설치·복구 로그는 설치 폴더의 `logs/windows-bootstrap.log`에 기록됩니다.
 
