@@ -69,7 +69,7 @@ def test_llm_selection_and_fallback(settings, hardware, korean_transcript, monke
 
     def select(_, model, prompt, schema, *, context_tokens, token_budget):
         assert model == "qwen2.5:1.5b"
-        assert context_tokens == 8192 and token_budget == 800
+        assert context_tokens == 8192 and token_budget == 1600
         data = json.loads(prompt.splitlines()[-1])
         option = data["rule_hints"][0]
         first, last = option["units"]

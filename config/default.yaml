@@ -21,6 +21,7 @@ highlights:
   ollama_url: http://127.0.0.1:11434
   ollama_model: auto
   timeout_seconds: 180
+  clip_count_mode: auto
   max_clips: 5
   min_seconds: 15
   preferred_min: 30

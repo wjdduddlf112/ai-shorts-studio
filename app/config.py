@@ -66,7 +66,13 @@ class Highlights(ConfigModel):
     ollama_model: str = "auto"
     learn_preferences: bool = False
     timeout_seconds: int = Field(180, ge=1, le=1800)
-    max_clips: int = Field(5, ge=1, le=5)
+    clip_count_mode: Literal["auto", "fixed"] = "auto"
+    max_clips: int = Field(5, ge=1, le=100)
+
+    @property
+    def clip_limit(self) -> int | None:
+        return self.max_clips if self.clip_count_mode == "fixed" else None
+
     min_seconds: float = Field(15, ge=15, le=90)
     preferred_min: float = Field(30, ge=15, le=90)
     preferred_max: float = Field(60, ge=15, le=90)
