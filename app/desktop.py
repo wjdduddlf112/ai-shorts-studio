@@ -1440,8 +1440,7 @@ class StudioWindow(QMainWindow):
             if end - start < 0.2:
                 raise ValueError("자막을 불러오려면 올바른 구간을 선택하세요.")
             captions = source_captions(self.active, start, end, self.settings)
-            self.editor.load_rows([cue.model_dump() for cue in captions])
-            self.save_draft()
+            self.editor.replace_caption_rows([cue.model_dump() for cue in captions])
         except (ValueError, OSError) as exc:
             self.set_status(str(exc), True)
 

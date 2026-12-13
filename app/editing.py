@@ -43,6 +43,38 @@ class Caption(BaseModel):
         return self
 
 
+def split_caption(caption: Caption) -> tuple[Caption, Caption]:
+    """Split at a word boundary where possible; estimated time, not speech alignment."""
+    text = caption.text.strip()
+    if len(text) < 2 or caption.end - caption.start < 0.04:
+        raise ValueError("자막 문구 또는 시간이 너무 짧아 분할할 수 없습니다.")
+    boundaries = [match.start() for match in re.finditer(r"\s+", text)
+                  if text[:match.start()].strip() and text[match.end():].strip()]
+    index = min(boundaries, key=lambda i: abs(i - len(text) / 2)) if boundaries else len(text) // 2
+    left, right = text[:index].rstrip(), text[index:].lstrip()
+    ratio = cells(left) / max(1, cells(left) + cells(right))
+    middle = round(max(caption.start + 0.02, min(caption.end - 0.02,
+                   caption.start + (caption.end - caption.start) * ratio)), 3)
+    if not caption.start < middle < caption.end:
+        raise ValueError("자막 시간이 너무 짧아 분할할 수 없습니다.")
+    return Caption(start=caption.start, end=middle, text=left), Caption(start=middle, end=caption.end, text=right)
+
+
+def merge_captions(captions: list[Caption]) -> Caption:
+    if len(captions) < 2 or any(a.end > b.start for a, b in zip(captions, captions[1:])):
+        raise ValueError("시간 순서대로 인접한 자막 두 개 이상을 선택하세요.")
+    return Caption(start=captions[0].start, end=captions[-1].end,
+                   text=" ".join(" ".join(caption.text.split()) for caption in captions))
+
+
+def replace_caption_text(captions: list[Caption], old: str, new: str) -> tuple[list[Caption], int]:
+    if not old:
+        raise ValueError("찾을 문구를 입력하세요.")
+    count = sum(caption.text.count(old) for caption in captions)
+    return [Caption(start=caption.start, end=caption.end, text=caption.text.replace(old, new))
+            for caption in captions], count
+
+
 class Edit(BaseModel):
     model_config = ConfigDict(allow_inf_nan=False)
     title: str = Field(min_length=1)
@@ -157,7 +189,7 @@ def read_edit(clip: Clip, directory: Path) -> Edit:
                 continue
             start, end = map(parse_time, lines[1].split(" --> ", 1))
             captions.append(Caption(start=round(start + highlight.start, 3),
-                                    end=round(end + highlight.start, 3), text=" ".join(lines[2:])))
+                                    end=round(end + highlight.start, 3), text="\n".join(lines[2:])))
     return Edit(title=highlight.title, start=highlight.start, end=highlight.end,
                 layout=highlight.layout, captions=captions)
 
@@ -166,7 +198,7 @@ def source_captions(clip: Clip, start: float, end: float, settings: Settings) ->
     transcript = Transcript.model_validate(json_read(clip.job / "transcript.json"))
     highlight = clip.highlight.model_copy(update={"start": start, "end": end})
     return [Caption(start=round(cue.start + start, 3), end=round(cue.end + start, 3),
-                    text=" ".join(cue.lines))
+                    text="\n".join(cue.lines))
             for cue in cues_for(transcript, highlight, line_capacity(settings.brand))]
 
 
@@ -175,6 +207,10 @@ def edited_cues(edit: Edit, cap: int) -> list[Cue]:
     for caption in edit.captions:
         start, end = max(caption.start, edit.start), min(caption.end, edit.end)
         if end - start < 0.02:
+            continue
+        manual = tuple(line.strip() for line in caption.text.splitlines())
+        if 1 < len(manual) <= 2 and all(line and cells(line) <= cap for line in manual):
+            cues.append(Cue(start - edit.start, end - edit.start, manual))
             continue
         groups: list[tuple[str, ...]] = []
         current: list[Token] = []
