@@ -69,3 +69,21 @@ def test_fallback_is_short_and_never_copies_opening(settings, korean_transcript)
         titles = fallback(lines)
         assert titles
         assert all(4 <= len(x["screen"]) <= 18 and x["screen"] not in lines for x in titles)
+
+
+def test_click_appeal_prioritized_with_fidelity_gate(settings, korean_transcript):
+    evidence = korean_transcript.segments[0].text
+    client = Mock()
+    client.select.return_value = {"candidates": [
+        {"screen": "작은 습관의 원리", "publication": "작은 습관의 원리와 설명", "evidence": evidence,
+         "scores": [10, 4, 10, 10]},
+        {"screen": "습관은 왜 작아야 할까?", "publication": "큰 결심보다 작은 습관인 이유", "evidence": evidence,
+         "scores": [8, 10, 8, 8]},
+        {"screen": "습관의 충격적 진실", "publication": "누구나 모르는 충격적 진실", "evidence": evidence,
+         "scores": [5, 10, 10, 10]},
+    ]}
+    result = title_candidates(korean_transcript, selected(), settings, "qwen", llm=client)
+    assert result["method"] == "ollama"
+    assert [x["screen"] for x in result["candidates"]] == ["습관은 왜 작아야 할까?", "작은 습관의 원리"]
+    assert result["candidates"][0]["score"] == 93.0
+    assert "curiosity/click and watch appeal (65%)" in client.select.call_args.kwargs["instruction"]
