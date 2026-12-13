@@ -10,7 +10,7 @@ from pathlib import Path
 from app.config import Brand, Render
 from app.hardware import optional_command
 from app.highlight import keywords
-from app.title_layout import title_layout
+from app.title_layout import title_layout, width as text_width
 from app.validation import Highlight, Transcript
 
 LOGGER = logging.getLogger(__name__)
@@ -254,6 +254,59 @@ def stage_fonts(brand: Brand, directory: Path) -> str:
     return ":fontsdir=fonts"
 
 
+def caption_layout(lines: tuple[str, ...], brand: Brand, render: Render) -> tuple[tuple[str, ...], int]:
+    """Fit at most two lines without deleting text or changing cue timing.
+
+    Work in output pixels so rounding, margins, outline and shadow are accounted
+    for. The conservative width estimate is shared with the title layout.
+    """
+    ratio = render.width / 1080
+    base = max(1, round(brand.font_size * ratio))
+    available = (render.width - round(brand.margin_left * ratio) - round(brand.margin_right * ratio)
+                 - 2 * math.ceil((brand.outline_width + brand.shadow + 8) * ratio))
+    if available <= 0:
+        raise ValueError("발화 자막의 좌우 여백을 줄여 주세요.")
+    # Account for full-width ASS escape replacements and bold/custom fonts.
+    def measure(line):
+        return text_width(ass_text(line)) * 1.08
+
+    original = tuple(" ".join(line.split()) for line in lines if line.strip())
+    if not original:
+        return ("",), base
+    if len(original) <= 2 and all(measure(line) * base <= available for line in original):
+        return original, base
+
+    text = " ".join(original)
+    if measure(text) * base <= available:
+        return (text,), base
+    # Prefer natural word boundaries, but handle unbroken Korean and long URLs.
+    # Build cumulative widths once, rather than repeatedly measuring a long cue.
+    widths = [0.0]
+    for char in text:
+        widths.append(widths[-1] + measure(char))
+    cuts = [i for i in range(1, len(text)) if not unicodedata.combining(text[i])
+            and text[i] != "\u200d" and text[i - 1] != "\u200d"]
+    if not cuts:
+        candidates = (text,)
+    else:
+        def cost(i):
+            return max(widths[i], widths[-1] - widths[i])
+
+        natural = [i for i in cuts if text[i].isspace()]
+        best = min(cuts, key=cost)
+        if natural:
+            word = min(natural, key=cost)
+            # Prefer an intact word if it fits or requires only slightly more scaling.
+            if cost(word) * base <= available or cost(word) <= cost(best) * 1.12:
+                best = word
+        candidates = (text[:best].rstrip(), text[best:].lstrip())
+    peak = max(measure(line) for line in candidates)
+    size = min(base, math.floor(available / max(peak, 0.01)))
+    if size < 1:
+        raise ValueError("발화 자막이 너무 깁니다. 자막을 여러 구간으로 분할해 주세요.")
+    return candidates, size
+
+
 def write_cues(cues: list[Cue], clip: Highlight, stem: Path, brand: Brand,
                render: Render, family: str, glossary: list[str] | None = None, *,
                emphasis: bool = True, duration: float | None = None, offset: float = 0) -> int:
@@ -262,10 +315,11 @@ def write_cues(cues: list[Cue], clip: Highlight, stem: Path, brand: Brand,
     # ASS has centisecond precision. Keep its final frame inside the body at a bookend cut.
     ass_limit = math.floor((offset + body_duration - .001) * 100 + 1e-7) / 100
     title_style, title_events = title_ass(clip.title, brand, render, family, offset, body_duration)
+    fitted = [(cue, *caption_layout(cue.lines, brand, render)) for cue in cues]
     with stem.with_suffix(".srt").open("w", encoding="utf-8-sig", newline="\n") as file:
-        for index, cue in enumerate(cues, 1):
+        for index, (cue, lines, _) in enumerate(fitted, 1):
             file.write(f"{index}\n{clock(offset + cue.start, False)} --> {clock(offset + cue.end, False)}\n"
-                       + "\n".join(cue.lines) + "\n\n")
+                       + "\n".join(lines) + "\n\n")
     effect = f"1,{brand.outline_width * ratio:.1f},{brand.shadow * ratio:.1f}"
     left, right = round(brand.margin_left * ratio), round(brand.margin_right * ratio)
     with stem.with_suffix(".ass").open("w", encoding="utf-8-sig", newline="\n") as file:
@@ -277,15 +331,17 @@ def write_cues(cues: list[Cue], clip: Highlight, stem: Path, brand: Brand,
         file.write(title_style + ASS_EVENTS + title_events)
         terms = brand.keywords or [*(glossary or []), *(tag.lstrip("#") for tag in clip.hashtags)]
         # Keep the sidecar SRT and title even when speech captions are not burned in.
-        for cue in cues if render.burn_captions else []:
+        for cue, lines, size in fitted if render.burn_captions else []:
             parts = []
             used_accent = False
-            for line in cue.lines:
+            for line in lines:
                 raw = ass_text(line)
                 marked = raw if used_accent or not emphasis else accented(line, terms or keywords(line), brand)
                 used_accent |= marked != raw
                 parts.append(marked)
             value = r"\N".join(parts)
+            if size < max(1, round(brand.font_size * ratio)):
+                value = r"{\fs" + str(size) + "}" + value
             end = min(ass_limit, offset + cue.end)
             file.write(f"Dialogue: 0,{clock(offset + cue.start, True)},{clock(end, True)},Caption,,0,0,0,,{value}\n")
     return len(cues)
