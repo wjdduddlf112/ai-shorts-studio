@@ -686,6 +686,12 @@ class SettingsDialog(QDialog):
             self.device.addItem(title, key)
         self.device.setCurrentIndex(self.device.findData(settings.whisper.device))
         self.ollama = QLineEdit(settings.highlights.ollama_model)
+        self.clip_count = QComboBox()
+        self.clip_count.addItem("자동 · 품질 통과 구간 모두", 0)
+        for count in sorted({3, 5, 10, 20, settings.highlights.max_clips}):
+            self.clip_count.addItem(f"최대 {count}개", count)
+        self.clip_count.setCurrentIndex(self.clip_count.findData(settings.highlights.clip_limit or 0))
+        self.clip_count.setToolTip("자동은 영상 길이와 관계없이 품질 기준을 통과한 구간을 모두 제작합니다. 후보가 부족하면 개수를 채우지 않습니다. 긴 영상은 제작 시간이 늘어날 수 있습니다.")
         self.learn_preferences = QCheckBox("수동 선택 길이 선호도 학습 (로컬)")
         self.learn_preferences.setChecked(settings.highlights.learn_preferences)
         self.learn_preferences.setToolTip("직접 변경하여 제작한 후보 길이의 집계만 저장합니다. 대본·영상 경로는 저장하지 않습니다.")
@@ -731,7 +737,7 @@ class SettingsDialog(QDialog):
         form = QFormLayout(self)
         form.setContentsMargins(20, 20, 20, 20)
         for title, widget in (("자막 입력", self.srt_mode), ("Whisper 모델", self.model), ("연산 장치", self.device),
-                              ("Ollama 모델", self.ollama), ("자막 글꼴", self.font),
+                              ("Ollama 모델", self.ollama), ("쇼츠 제작 개수", self.clip_count), ("자막 글꼴", self.font),
                               ("자막 크기", self.size), ("자막 하단 여백", self.margin)):
             form.addRow(title, widget)
         form.addRow("기본 색", self.color_row(self.text_color))
@@ -776,7 +782,9 @@ class SettingsDialog(QDialog):
         width, height = map(int, self.resolution.currentData().split("x"))
         return {"whisper": {"model": self.model.currentText().strip(), "device": self.device.currentData(),
                             "srt_mode": self.srt_mode.currentData()},
-                "highlights": {"ollama_model": self.ollama.text().strip(), "learn_preferences": self.learn_preferences.isChecked()},
+                "highlights": {"ollama_model": self.ollama.text().strip(), "learn_preferences": self.learn_preferences.isChecked(),
+                               "clip_count_mode": "fixed" if self.clip_count.currentData() else "auto",
+                               "max_clips": self.clip_count.currentData() or self.base.highlights.max_clips},
                 "brand": {"font_name": self.font.text().strip(), "font_size": self.size.value(),
                           "margin_bottom": self.margin.value(), "text_color": self.text_color.text().strip(),
                           "accent_color": self.accent_color.text().strip(),

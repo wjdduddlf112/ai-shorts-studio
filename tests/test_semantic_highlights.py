@@ -146,6 +146,7 @@ def test_global_review_respects_editorial_order_and_original_evidence(settings):
 ])
 def test_global_review_rejects_invalid_duplicate_or_excess_ids(settings, response):
     units, clips = _global_fixture()
+    settings.highlights.clip_count_mode = "fixed"
     settings.highlights.max_clips = 2
     class Model:
         def select(self, *args, **kwargs):
@@ -173,6 +174,7 @@ def test_global_pool_deduplicates_and_excludes_weak_clips(settings):
 def test_global_review_failure_keeps_initial_selection(settings, hardware, korean_transcript, monkeypatch):
     units, clips = _global_fixture()
     settings.highlights.mode = "auto"
+    settings.highlights.clip_count_mode = "fixed"
     settings.highlights.max_clips = 2
     hw = replace(hardware, ollama_models=["qwen2.5:1.5b"])
     monkeypatch.setattr(highlight, "speech_units", lambda _: units)
@@ -235,7 +237,7 @@ def test_manual_candidate_review_cancel_preserves_automatic_job(settings, hardwa
     pipe.candidate_selector = cancel
     result = pipe.run(source)
     assert result["status"] == "cancelled"
-    assert seen == [(source.resolve(), 1, (), settings.highlights.max_clips)]
+    assert seen == [(source.resolve(), 1, (), 1)]
     assert not result["output"]
     pipe.candidate_selector = None
     assert pipe.run(source)["skipped_duplicate"]
@@ -294,3 +296,91 @@ def test_global_duration_hint_is_only_soft_preference(settings):
             return {"picks": ["c1"]}
     assert highlight.compare_globally(Model(), "local", clips, units, [], settings.highlights,
                                       duration_hint="45–60") == [clips[0]]
+
+
+def test_interest_first_weights_and_quality_gates(settings):
+    units = [
+        Unit(0, 25, "평범한 정의와 설명을 전달합니다."),
+        Unit(25, 50, "놀라운 연결과 기억에 남는 사례를 설명합니다."),
+        Unit(50, 75, "흥미롭지만 앞의 맥락 없이 이해할 수 없습니다."),
+        Unit(75, 100, "흥미롭고 기억에 남는 표현을 전달합니다."),
+    ]
+    def candidate(i, scores):
+        u = units[i]
+        return highlight.result_for(units, Option(i, i, u.start, u.end, 90),
+                                    highlight.Selection(id=f"{i}-{i}", scores=scores,
+                                                        title_unit=i, summary_units=[i]))
+    assert dict(zip(highlight.CRITERIA, highlight.WEIGHTS)) == {
+        "hook": 35, "standalone": 0, "completeness": 5, "memorable": 20,
+        "interest": 40, "context": 0, "conciseness": 0}
+    dull = candidate(0, [6, 10, 10, 5, 6, 10, 10])
+    strong = candidate(1, [9, 7, 8, 9, 10, 7, 7])
+    misleading = candidate(2, [10, 5, 10, 10, 10, 5, 10])
+    assert strong.score == 93.5
+    assert highlight.rank([dull, strong, misleading], settings.highlights, units) == [strong]
+    moderate = candidate(3, [7, 10, 10, 6, 7, 10, 10])
+    assert highlight.rank([moderate, strong], settings.highlights, units) == [strong, moderate]
+
+
+def test_ai_result_is_not_padded_with_rule_clips(settings, hardware, korean_transcript, monkeypatch):
+    settings.highlights.mode = "auto"
+    hw = replace(hardware, ollama_models=["qwen2.5:1.5b"])
+    units, clips = _global_fixture()
+    monkeypatch.setattr(highlight, "speech_units", lambda _: units)
+    monkeypatch.setattr(highlight, "windows", lambda *args: iter([(0, 1), (1, 2)]))
+    monkeypatch.setattr(highlight, "options_for", lambda u, a, b, c: [Option(a, a, u[a].start, u[a].end, 99)])
+    def review(*args, **kwargs):
+        if args[3] == 0:
+            return [clips[0]]
+        raise OllamaError("local server interrupted")
+    monkeypatch.setattr(highlight, "model_review", review)
+    selected, report = highlight.discover(korean_transcript, settings, hw)
+    assert selected == [clips[0]]
+    assert report["rule_windows"] == 1
+    assert len(report["candidate_pool"]) == 1
+    assert report["selection_policy"] == "interest_first_v1"
+
+
+
+def test_auto_count_keeps_all_qualified_candidates_across_batches(settings, hardware, korean_transcript, monkeypatch):
+    assert settings.highlights.clip_count_mode == "auto" and settings.highlights.clip_limit is None
+    settings.highlights.mode = "auto"
+    hw = replace(hardware, ollama_models=["qwen2.5:1.5b"])
+    # Distinct 25-second moments distributed through a long source.
+    units = [Unit(i * 25, (i + 1) * 25, f"주제{i} 사례{i} 결론{i} 표현{i}입니다.") for i in range(27)]
+    clips = [
+        highlight.result_for(units, Option(i, i, unit.start, unit.end, 90),
+                             highlight.Selection(id=f"{i}-{i}", scores=[9] * 7,
+                                                 title_unit=i, summary_units=[i]))
+        for i, unit in enumerate(units)
+    ]
+    monkeypatch.setattr(highlight, "speech_units", lambda _: units)
+    monkeypatch.setattr(highlight, "windows", lambda *args: iter((i, i + 1) for i in range(len(units))))
+    monkeypatch.setattr(highlight, "options_for", lambda u, a, b, c: [Option(a, a, u[a].start, u[a].end, 90)])
+    monkeypatch.setattr(highlight, "model_review", lambda *args, **kwargs: [clips[args[3]]])
+    batches = []
+    def compare(*args, **kwargs):
+        batches.append(len(args[2]))
+        return args[2]
+    monkeypatch.setattr(highlight, "compare_globally", compare)
+    selected, report = highlight.discover(korean_transcript, settings, hw)
+    assert batches == [12, 12, 3]
+    assert len(selected) == len(report["candidate_pool"]) == 27
+    assert report["configured_clip_limit"] is None and report["selected_clip_count"] == 27
+    assert highlight.rank(clips, settings.highlights, units) == clips
+    settings.highlights.clip_count_mode = "fixed"
+    settings.highlights.max_clips = 10
+    assert len(highlight.rank(clips, settings.highlights, units)) == 10
+
+
+def test_auto_global_review_accepts_more_than_five(settings):
+    units = [Unit(i * 25, (i + 1) * 25, f"새로운 이야기 {i}입니다.") for i in range(8)]
+    clips = [highlight.result_for(units, Option(i, i, u.start, u.end, 90),
+                                  highlight.Selection(id=f"{i}-{i}", scores=[9] * 7,
+                                                      title_unit=i, summary_units=[i]))
+             for i, u in enumerate(units)]
+    class Model:
+        def select(self, model, prompt, schema, **kwargs):
+            assert "Retain EVERY distinct qualified candidate" in prompt
+            return {"picks": [f"c{i + 1}" for i in range(8)]}
+    assert highlight.compare_globally(Model(), "local", clips, units, [], settings.highlights) == clips

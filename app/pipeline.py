@@ -32,7 +32,7 @@ from app.validation import (
 )
 
 LOGGER = logging.getLogger(__name__)
-PIPELINE_VERSION = 14
+PIPELINE_VERSION = 18
 Progress = Callable[[int, str], None]
 
 
@@ -250,11 +250,12 @@ class Pipeline:
                 self._update(53, "candidate_review")
                 recommended = [(clip.start, clip.end) for clip in clips]
                 defaults = [i for i, clip in enumerate(pool) if (clip.start, clip.end) in recommended]
-                indices = self.candidate_selector(source, tuple(clip.model_copy(deep=True) for clip in pool), tuple(defaults), self.settings.highlights.max_clips)
+                limit = min(len(pool), self.settings.highlights.clip_limit or len(pool))
+                indices = self.candidate_selector(source, tuple(clip.model_copy(deep=True) for clip in pool), tuple(defaults), limit)
                 check()
                 if indices is None:
                     raise Cancelled("후보 선택 취소")
-                clips = select_reviewed_candidates(pool, indices, self.settings.highlights.max_clips)
+                clips = select_reviewed_candidates(pool, indices, limit)
                 review["manual_review"] = {"selected_indices": indices, "recommended_indices": defaults}
         report["highlights"] = review | {
             "methods": sorted({clip.method for clip in clips}),
