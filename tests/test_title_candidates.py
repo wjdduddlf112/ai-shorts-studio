@@ -35,7 +35,8 @@ def test_unsupported_titles_fall_back_without_inventing_claims(settings, korean_
          "scores": [10, 10, 10, 10]} for i in range(5)]}
     result = title_candidates(korean_transcript, selected(), settings, "qwen", llm=client)
     assert result["method"] == "rules" and result["fallback_reason"]
-    assert all(item["screen"] in [s.text for s in korean_transcript.segments] for item in result["candidates"])
+    assert all(4 <= len(item["screen"]) <= 18 for item in result["candidates"])
+    assert all(item["screen"] not in [s.text for s in korean_transcript.segments] for item in result["candidates"])
     assert all(item["score"] is None for item in result["candidates"])
 
 
@@ -44,3 +45,27 @@ def test_rules_do_not_contact_ollama(settings, korean_transcript):
     result = title_candidates(korean_transcript, selected(), settings, "qwen", llm=client, use_ai=False)
     assert result["method"] == "rules"
     client.select.assert_not_called()
+
+
+def test_keep_valid_short_title_when_other_candidates_are_invalid(settings, korean_transcript):
+    evidence = korean_transcript.segments[0].text
+    client = Mock()
+    client.select.return_value = {"candidates": [
+        {"screen": "작은 습관의 힘", "publication": "작은 습관이 중요한 이유", "evidence": evidence,
+         "scores": [9, 9, 9, 9]},
+        {"screen": evidence, "publication": "대본 복사", "evidence": evidence,
+         "scores": [10, 10, 10, 10]},
+        {"screen": "성공률 100% 보장", "publication": "보장된 성공", "evidence": evidence,
+         "scores": [10, 10, 10, 10]},
+    ]}
+    result = title_candidates(korean_transcript, selected(), settings, "qwen", llm=client)
+    assert result["method"] == "ollama" and result["fallback_reason"] is None
+    assert [x["screen"] for x in result["candidates"]] == ["작은 습관의 힘"]
+
+
+def test_fallback_is_short_and_never_copies_opening(settings, korean_transcript):
+    from app.title_candidates import fallback
+    for lines in [[s.text for s in korean_transcript.segments], ["안녕하세요."], []]:
+        titles = fallback(lines)
+        assert titles
+        assert all(4 <= len(x["screen"]) <= 18 and x["screen"] not in lines for x in titles)
