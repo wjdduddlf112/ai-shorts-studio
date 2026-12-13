@@ -32,7 +32,7 @@ from app.validation import (
 )
 
 LOGGER = logging.getLogger(__name__)
-PIPELINE_VERSION = 14
+PIPELINE_VERSION = 15
 Progress = Callable[[int, str], None]
 
 

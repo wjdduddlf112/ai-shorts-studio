@@ -1292,7 +1292,8 @@ class StudioWindow(QMainWindow):
         self.preview.show_video(directory / (clip.stem + ".mp4"))
         try:
             review = json_read(clip.job / "report.json").get("highlights", {})
-            details = self.review_label(review) or ("로컬 LLM 선정" if clip.highlight.method == "ollama" else "규칙 기반 선정")
+            method = "이 쇼츠: 로컬 LLM 선정" if clip.highlight.method == "ollama" else "이 쇼츠: 규칙 기반 선정"
+            details = " · ".join(part for part in (method, self.review_label(review)) if part)
             report_file = (directory / "report.json" if directory != clip.job else clip.job / f"{clip.stem}.source.json")
             if report_file.is_file():
                 edits = json_read(report_file).get("timeline", {})

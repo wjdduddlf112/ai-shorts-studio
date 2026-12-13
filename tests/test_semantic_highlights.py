@@ -294,3 +294,46 @@ def test_global_duration_hint_is_only_soft_preference(settings):
             return {"picks": ["c1"]}
     assert highlight.compare_globally(Model(), "local", clips, units, [], settings.highlights,
                                       duration_hint="45–60") == [clips[0]]
+
+
+def test_interest_first_weights_and_quality_gates(settings):
+    units = [
+        Unit(0, 25, "평범한 정의와 설명을 전달합니다."),
+        Unit(25, 50, "놀라운 연결과 기억에 남는 사례를 설명합니다."),
+        Unit(50, 75, "흥미롭지만 앞의 맥락 없이 이해할 수 없습니다."),
+        Unit(75, 100, "흥미롭고 기억에 남는 표현을 전달합니다."),
+    ]
+    def candidate(i, scores):
+        u = units[i]
+        return highlight.result_for(units, Option(i, i, u.start, u.end, 90),
+                                    highlight.Selection(id=f"{i}-{i}", scores=scores,
+                                                        title_unit=i, summary_units=[i]))
+    assert dict(zip(highlight.CRITERIA, highlight.WEIGHTS)) == {
+        "hook": 35, "standalone": 0, "completeness": 5, "memorable": 20,
+        "interest": 40, "context": 0, "conciseness": 0}
+    dull = candidate(0, [6, 10, 10, 5, 6, 10, 10])
+    strong = candidate(1, [9, 7, 8, 9, 10, 7, 7])
+    misleading = candidate(2, [10, 5, 10, 10, 10, 5, 10])
+    assert strong.score == 93.5
+    assert highlight.rank([dull, strong, misleading], settings.highlights, units) == [strong]
+    moderate = candidate(3, [7, 10, 10, 6, 7, 10, 10])
+    assert highlight.rank([moderate, strong], settings.highlights, units) == [strong, moderate]
+
+
+def test_ai_result_is_not_padded_with_rule_clips(settings, hardware, korean_transcript, monkeypatch):
+    settings.highlights.mode = "auto"
+    hw = replace(hardware, ollama_models=["qwen2.5:1.5b"])
+    units, clips = _global_fixture()
+    monkeypatch.setattr(highlight, "speech_units", lambda _: units)
+    monkeypatch.setattr(highlight, "windows", lambda *args: iter([(0, 1), (1, 2)]))
+    monkeypatch.setattr(highlight, "options_for", lambda u, a, b, c: [Option(a, a, u[a].start, u[a].end, 99)])
+    def review(*args, **kwargs):
+        if args[3] == 0:
+            return [clips[0]]
+        raise OllamaError("local server interrupted")
+    monkeypatch.setattr(highlight, "model_review", review)
+    selected, report = highlight.discover(korean_transcript, settings, hw)
+    assert selected == [clips[0]]
+    assert report["rule_windows"] == 1
+    assert len(report["candidate_pool"]) == 1
+    assert report["selection_policy"] == "interest_first_v1"

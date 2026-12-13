@@ -14,9 +14,11 @@ from app.validation import Highlight, Transcript
 
 LOGGER = logging.getLogger(__name__)
 CRITERIA = (
-    "hook", "standalone", "completeness", "information", "interest", "context", "conciseness",
+    "hook", "standalone", "completeness", "memorable", "interest", "context", "conciseness",
 )
-WEIGHTS = (13, 19, 18, 18, 9, 18, 5)
+WEIGHTS = (35, 0, 5, 20, 40, 0, 0)
+# Independence and faithful context are pass/fail quality gates, not score bonuses.
+MIN_EDITORIAL = {"hook": 7, "interest": 7, "memorable": 6, "standalone": 6, "completeness": 6, "context": 6}
 TERMINAL = re.compile(r"""[.!?。？！]['"”’」』)]*$""")
 KOREAN_ENDING = re.compile(r"(니다|세요|해요|했다|한다|된다|이다|예요|이에요|네요|군요|죠)$")
 CONTINUATION = re.compile(r"(는데요|은데요|인데요|고요|또는|혹은|다면|시면|으면|라면|려면|하셔서|해서|때문에)$")
@@ -259,10 +261,11 @@ def result_for(units: list[Unit], option: Option, pick: Selection | None) -> Hig
         summary_ids = sorted({title_index, *(cited or {option.last})})[:3]
         scores = dict(zip(CRITERIA, pick.scores))
         score = sum(weight * rating for weight, rating in zip(WEIGHTS, pick.scores)) / 10
-        strengths = sorted(scores, key=scores.get, reverse=True)[:2]
+        strengths = sorted((key for key, weight in zip(CRITERIA, WEIGHTS) if weight),
+                           key=lambda key: scores[key] * WEIGHTS[CRITERIA.index(key)], reverse=True)[:2]
         reason = "대본 평가에서 " + "·".join({
-            "hook": "도입부 흥미", "standalone": "독립성", "completeness": "완결성",
-            "information": "정보 전달력", "interest": "시청자 관심도",
+            "hook": "몰입도", "standalone": "독립성", "completeness": "완결성",
+            "memorable": "기억에 남는 맥락·표현", "interest": "흥미·재미",
             "context": "맥락 유지", "conciseness": "간결성",
         }[key] for key in strengths) + " 점수가 높았습니다."
     else:
@@ -305,9 +308,22 @@ Prefer {limits.preferred_min:g} to {limits.preferred_max:g} seconds, but keep ne
 Use neighboring lines and video outline only to understand meaning, never as missing evidence.
 Reject introductions, greetings, unsupported sensationalism, unresolved references and repetition.
 Keep the speaker's qualifications and intended meaning. Return no picks if nothing qualifies.
-Score each pick from 0 to 10 in this order: hook in first 3 seconds, standalone, completeness,
-substantive value appropriate to the video's format (information, story, humor or other payoff),
-genuine audience interest, context preserved, concise.
+Act as a demanding short-video editor, not a lecture summarizer. A clear but ordinary explanation
+is NOT enough. Would a viewer unfamiliar with the speaker stop scrolling, stay for the payoff,
+and remember or share the actual moment? Look for surprising connections, vivid analogies,
+human choices and conflicts, unexpected outcomes, striking opinions, humor or revealing insight,
+as appropriate to the video's genre. Do not require sensationalism or a joke.
+Use this exact editorial weighting: genuine audience interest/fun 40%, viewer engagement
+(immediate hook and sustained attention) 35%, memorable contextual insight or original expression
+20%, completeness/payoff 5%. Independence and faithful meaning are mandatory gates, not bonuses.
+Score each pick from 0 to 10 in this order:
+1. engagement: genuine hook in first 3 seconds AND sustained attention through the excerpt;
+2. standalone understanding; 3. complete payoff;
+4. memorable contextual insight, distinctive analogy, expression or moment;
+5. genuine audience interest/fun; 6. faithful context; 7. conciseness.
+Reject routine definitions, dull lists, transitional filler and merely coherent explanations.
+Interest and engagement must each be at least 7/10; memorable insight at least 6/10.
+Do not inflate scores or force five results. Use the speaker's actual words as evidence.
 Select title_unit and 1 to 3 summary_units inside the selected excerpt.
 An id is first-last, using integer transcript indexes. Never invent timestamps or transcript text.
 Output example: {{"picks":[{{"id":"0-2","scores":[7,8,8,7,7,9,8],"title_unit":0,"summary_units":[0,2]}}]}}
@@ -351,14 +367,14 @@ def rank(candidates: list[Highlight], limits: Highlights, units: list[Unit] | No
 
     def rank_key(clip):
         preferred = limits.preferred_min <= clip.end - clip.start <= limits.preferred_max
-        return clip.method != "ollama", -(clip.score + 4 * preferred), clip.start
+        return clip.method != "ollama", -clip.score, not preferred, clip.start
 
     ordered = sorted(candidates, key=rank_key)
     for item in ordered:
         if item.score < limits.min_score:
             continue
-        if item.method == "ollama" and any(item.scores.get(name, 0) < 6
-                                           for name in ("standalone", "completeness", "information", "context")):
+        if item.method == "ollama" and any(item.scores.get(name, 0) < minimum
+                                           for name, minimum in MIN_EDITORIAL.items()):
             continue
         if not any(duplicates(item, old, signatures) for old in picked):
             picked.append(item)
@@ -395,16 +411,19 @@ def compare_globally(ollama: Ollama, model: str, pool: list[Highlight],
     offered = {f"c{index + 1}": clip for index, clip in enumerate(pool)}
     payload = {"video_outline": outline, "candidates": [
         {"id": key, "start": round(clip.start, 3), "duration": round(clip.end - clip.start, 3),
-         "initial_score": clip.score, "initial_method": clip.method,
+         "initial_score": clip.score, "initial_method": clip.method, "editorial_scores": clip.scores,
          **global_excerpt(units, clip)}
         for key, clip in offered.items()
     ]}
     prompt = f"""Compare shortlisted excerpts from different parts of ONE video.
 Infer its subject, genre, purpose and audience from the source, not a fixed genre taxonomy.
 Choose 0 to {limits.max_clips} candidates in descending editorial priority.
-Compare actual substance, immediate interest, independence, logical or emotional payoff,
-faithfulness to the speaker's meaning, and variety of ideas. Do not rank solely by the
-initial score. Scores from different windows are imperfect and rule scores are not AI judgments.
+Apply the same editorial weighting: audience interest/fun 40%, immediate and sustained
+engagement 35%, memorable contextual insight or distinctive expression 20%, complete payoff 5%.
+Independence and faithfulness are mandatory gates. Reject ordinary explanations even if coherent.
+Choose only moments worth stopping a scrolling viewer for, with a reason to keep watching.
+Compare the actual transcript evidence, not generic viral words or a high initial score.
+Scores from different windows are imperfect and rule scores are not AI judgments.
 Prefer one strong version of an idea over repeated versions. Do not force a quota,
 invent a hook, or select an excerpt whose missing context is only in the outline.
 Abbreviated previews are incomplete: do not infer facts, actions or words not supplied.
@@ -477,8 +496,11 @@ def discover(transcript: Transcript, settings: Settings, hardware: Hardware, *, 
             problems.append(f"Local model unavailable: {model}")
         rule_windows += 1
         collected.extend(result_for(units, option, None) for option in shortlist(options))
-    baseline = rank(collected, conf, units)
-    review_pool = rank(collected, conf, units, max_results=GLOBAL_POOL_LIMIT)
+    # Do not pad an AI-reviewed result with unreviewed rule candidates just to fill the quota.
+    # If no AI window succeeded at all, keep the explicit rules-only fallback.
+    eligible = [clip for clip in collected if clip.method == "ollama"] if used_ai else collected
+    baseline = rank(eligible, conf, units)
+    review_pool = rank(eligible, conf, units, max_results=GLOBAL_POOL_LIMIT)
     selected = baseline
     global_status = "not_needed"
     pool_count = 0
@@ -496,6 +518,9 @@ def discover(transcript: Transcript, settings: Settings, hardware: Hardware, *, 
     elif used_ai and not active:
         global_status = "skipped_local_model_failures"
     return selected, {"model": model if used_ai else None, "fallback_reasons": problems,
+                                    "editorial_weights": dict(zip(CRITERIA, WEIGHTS)),
+                                    "editorial_minimums": MIN_EDITORIAL,
+                                    "selection_policy": "interest_first_v1" if used_ai else "rules_fallback",
                                     "global_review": global_status, "global_pool_count": pool_count,
                                     "learned_duration_hint": duration_hint if global_status == "completed" else None,
                                     "initial_clip_count": len(baseline),

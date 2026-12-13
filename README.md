@@ -4,7 +4,7 @@
 
 ## Windows 데스크톱
 
-1. GitHub Releases에서 `AI-Shorts-Studio-0.8.1-win-x64.exe`를 내려받아 실행합니다. 설치 프로그램은 사용자 계정의 `%LOCALAPPDATA%\Programs\AI Shorts Studio`에 설치합니다. 기존 설치를 업데이트할 때는 앱을 닫고 같은 폴더에 설치하세요. 설정, 입출력 영상, 모델, 캐시와 로컬 채널 인증을 보존합니다. EXE는 코드 서명 없이 제공되며, 함께 제공되는 SHA-256으로 확인할 수 있습니다. [GitHub Releases](https://github.com/wjdduddlf112/ai-shorts-studio/releases/latest)
+1. GitHub Releases에서 `AI-Shorts-Studio-0.8.2-win-x64.exe`를 내려받아 실행합니다. 설치 프로그램은 사용자 계정의 `%LOCALAPPDATA%\Programs\AI Shorts Studio`에 설치합니다. 기존 설치를 업데이트할 때는 앱을 닫고 같은 폴더에 설치하세요. 설정, 입출력 영상, 모델, 캐시와 로컬 채널 인증을 보존합니다. EXE는 코드 서명 없이 제공되며, 함께 제공되는 SHA-256으로 확인할 수 있습니다. [GitHub Releases](https://github.com/wjdduddlf112/ai-shorts-studio/releases/latest)
 2. 완료 화면이나 시작 메뉴에서 **AI Shorts Studio**를 실행합니다. 첫 실행은 Windows App Installer의 `winget`으로 필요한 Python·FFmpeg·Ollama를 설치하고, 메모리와 CUDA 상태에 맞는 Whisper·Ollama 모델을 준비합니다. 처음에는 인터넷 연결과 모델을 내려받을 디스크 공간이 필요합니다. 호환 CUDA를 쓸 수 없으면 Whisper는 CPU로 동작합니다.
 3. 시작 메뉴의 **AI Shorts Studio Diagnose**로 도구·GPU 상태를 확인하고, **AI Shorts Studio Repair**로 설치를 복구할 수 있습니다. 복구 작업은 입력 영상, 생성된 쇼츠, 캐시와 모델을 보존합니다. 설치·복구 로그는 설치 폴더의 `logs/windows-bootstrap.log`에 기록됩니다.
 
@@ -134,7 +134,7 @@ FFprobe로 입력 메타데이터를 읽고, Faster-Whisper가 VAD를 적용해 
 
 `whisper.glossary`는 `{크롬: [크럼], 위키문헌: []}`처럼 올바른 표기를 키로, 검토할 오인식을 목록으로 지정합니다. `review_with_ollama`를 켰을 때에만 오인식 교체를 검토합니다. 제목, 핵심 요약, 해시태그에는 대본에서 추출한 표현을 사용합니다.
 
-긴 대본은 겹치는 창으로 나눠 분석합니다. 이어진 한국어 발화 조각을 합치고 미완성 문장, 큰 공백, 반복 설명을 걸러냅니다. Qwen은 도입 3초의 흥미와 독립성, 완결성, 정보 전달, 관심도, 맥락, 간결성을 평가합니다. 프로그램은 구간 ID와 근거 문장을 대조한 뒤 문맥 점수가 낮거나 내용이 겹치는 후보를 제외합니다. 규칙 기반 후보는 `method: rules`로 기록됩니다. 적합한 구간이 없으면 대본, 빈 후보 목록, 처리 보고서를 저장합니다.
+긴 대본은 겹치는 창으로 나눠 분석합니다. 이어진 한국어 발화 조각을 합치고 미완성 문장, 큰 공백, 반복 설명을 걸러냅니다. Qwen은 흥미·재미 40%, 도입 및 지속 몰입도 35%, 기억에 남는 맥락·표현 20%, 완결성 5%를 적용합니다. 독립성·의미 보존은 필수 통과 조건이며, 흥미와 몰입은 각각 7/10 이상, 기억에 남는 내용은 6/10 이상이어야 합니다. 프로그램은 구간 ID와 근거 문장을 대조한 뒤 기준 미달 또는 중복 후보를 제외합니다. AI 평가가 일부라도 성공했다면 규칙 후보로 5개를 억지로 채우지 않습니다. 규칙 기반 후보는 `method: rules`로 기록됩니다. 적합한 구간이 없으면 대본, 빈 후보 목록, 처리 보고서를 저장합니다.
 
 Face Focus는 OpenCV가 반복 감지한 얼굴 위치를 평활화해 크롭합니다. 얼굴이 오래 사라지거나 추적이 갑자기 바뀌면 Original Fit으로 전환합니다. Presentation은 슬라이드와 PIP를 자막 안전 영역 위에 배치합니다. 자동 모드는 상단에 원본 전체를 보존하므로 작은 PIP가 함께 보일 수 있습니다. 원하는 발표 영역만 보이게 하려면 `slides_region`을 지정합니다. Original Fit은 화면 비율을 유지하고 블러 또는 단색 배경으로 여백을 채웁니다.
 
