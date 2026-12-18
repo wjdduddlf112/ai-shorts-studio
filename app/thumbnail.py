@@ -10,7 +10,7 @@ from app.title_layout import title_layout
 
 
 def create_thumbnail(source: Path, timestamp: float, title: str, output: Path,
-                     brand: Brand, family: str, *, accent: str = "#FFD83D") -> dict:
+                     brand: Brand, family: str, *, accent: str = "#FFD83D", size: int = 116, font: str | None = None) -> dict:
     if not re.fullmatch(r"#[0-9a-fA-F]{6}", accent):
         raise ValueError("Invalid thumbnail accent")
     info = probe(source)
@@ -18,7 +18,7 @@ def create_thumbnail(source: Path, timestamp: float, title: str, output: Path,
     output = output.resolve()
     output.parent.mkdir(parents=True, exist_ok=True)
     cover = brand.model_copy(update=dict(show_title=True, title_mode="full",
-        title_size=116, title_margin_top=155, title_margin_left=80,
+        title_size=max(40, min(180, size)), title_font_name=font or brand.title_font_name, title_margin_top=155, title_margin_left=80,
         title_margin_right=80, title_alignment="center", title_line_spacing=18,
         title_color="#FFFFFF", title_outline_color="#111827", title_bold=True,
         title_auto_fit=True, title_outline_width=5))
@@ -46,4 +46,4 @@ def create_thumbnail(source: Path, timestamp: float, title: str, output: Path,
             raise RuntimeError("Thumbnail frame unavailable")
         image.replace(output)
     return {"file": output.name, "timestamp": timestamp, "title": title,
-            "accent": accent, "width": 1080, "height": 1920}
+            "accent": accent, "size": size, "font": font, "width": 1080, "height": 1920}
