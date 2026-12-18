@@ -21,6 +21,7 @@ from app.cancel import Cancellation, Cancelled, check
 from app.config import ROOT, Settings, load_settings
 from app.desktop_brand import BrandDialog, BrandPresets
 from app.desktop_title import TitlePreview
+from app.desktop_thumbnail import ThumbnailDialog
 from app.desktop_widgets import LAYOUTS, STYLE, Editor, Preview, SettingsDialog, apply_preferences, button, divider, label
 from app.desktop_youtube import PRIVACY, ChannelDialog, DownloadDialog, HistoryDialog, PublishDialog
 from app.editing import Clip, hidden_stems, jobs_in, read_edit, render_edit, set_hidden, source_captions
@@ -275,6 +276,8 @@ class StudioWindow(QMainWindow):
             view.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.preview = Preview()
         self.title_preview = TitlePreview()
+        self.thumbnail_button = button("썸네일 편집")
+        self.thumbnail_button.clicked.connect(self.edit_thumbnail)
         self.title_candidates_button = button("제목 후보 선택")
         self.regenerate_titles_button = button("AI 제목 다시 생성")
         self.title_preview_button = button("타이틀 미리보기")
@@ -398,6 +401,7 @@ class StudioWindow(QMainWindow):
         title_actions.addWidget(self.regenerate_titles_button)
         center_layout.addLayout(title_actions)
         center_layout.addWidget(self.title_preview_button)
+        center_layout.addWidget(self.thumbnail_button)
         center_layout.addWidget(self.previews, 1)
         right, right_layout = panel("쇼츠 편집")
         right.setMinimumWidth(335)
@@ -1135,6 +1139,7 @@ class StudioWindow(QMainWindow):
         self.editor.render_button.setEnabled(idle and self.active is not None and self.active.source.is_file())
         self.title_candidates_button.setEnabled(idle and self.active is not None)
         self.regenerate_titles_button.setEnabled(idle and self.active is not None)
+        self.thumbnail_button.setEnabled(can_manage and self.active is not None and self.active.source.is_file())
 
     def launch(self, operation, on_result=None):
         if self.task:
@@ -1590,6 +1595,15 @@ class StudioWindow(QMainWindow):
             self.set_status(f"{clip.stem} · 편집본 저장 완료")
 
         self.launch(lambda task: render_edit(clip, edit, settings, task.progress.emit), finish)
+
+    def edit_thumbnail(self):
+        if self.task or not self.active or not self.active.source.is_file():
+            return
+        dialog = ThumbnailDialog(self.active, self.active_directory, self.settings.brand, self)
+        try:
+            dialog.exec()
+        finally:
+            dialog.deleteLater()
 
     def open_folder(self):
         path = self.active_directory or self.settings.paths.output

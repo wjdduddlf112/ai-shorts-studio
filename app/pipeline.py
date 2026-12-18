@@ -27,6 +27,7 @@ from app.subtitle_review import review_subtitles
 from app.transcription import Transcriber, model_identity
 from app.timeline import editing_plan
 from app.title_candidates import title_candidates
+from app.thumbnail import create_thumbnail
 from app.validation import (
     Highlight, VIDEO_SUFFIXES, digest_file, file_lock, file_snapshot, json_read, json_write, safe_stem,
 )
@@ -302,7 +303,16 @@ class Pipeline:
                 encoding(0)
             metadata = render(source, info, clip, plan, target, name, self.settings,
                               progress=encoding if self.progress else None, timeline=timeline, branding=branding)
+            thumbnail = None
+            try:
+                thumbnail = create_thumbnail(source, clip.start + (clip.end - clip.start) * .35,
+                                             clip.title, target / f"{name}.thumbnail.png", brand, family)
+            except Cancelled:
+                raise
+            except Exception as exc:
+                LOGGER.warning("Thumbnail generation failed: %s", exc)
             report["clips"].append({
+                "thumbnail": thumbnail,
                 "title": clip.title, "publication_title": clip.publication_title, "title_method": titles["method"],
                 "title_fallback_reason": titles["fallback_reason"], "summary": clip.summary, "start": clip.start, "end": clip.end, "duration": branding.duration,
                 "files": [name + suffix for suffix in (".mp4", ".srt", ".ass", ".source.json", ".titles.json")],
