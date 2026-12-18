@@ -1,3 +1,4 @@
+import json
 from app.thumbnail import create_thumbnail
 from app.config import Brand
 from app.media import command, probe
@@ -13,5 +14,6 @@ def test_independent_thumbnail(tmp_path):
     output = tmp_path / "표지.png"
     result = create_thumbnail(source, .5, "결정적 이유", output, brand, font_name(brand))
     assert result["file"] == output.name
-    assert (probe(output).width, probe(output).height) == (1080, 1920)
+    stream = json.loads(command(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height", "-of", "json", str(output)]))["streams"][0]
+    assert (stream["width"], stream["height"]) == (1080, 1920)
     assert source.read_bytes() == original
