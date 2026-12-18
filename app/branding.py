@@ -3,6 +3,7 @@
 import logging
 import math
 import re
+import random
 import wave
 from array import array
 from dataclasses import dataclass
@@ -22,9 +23,7 @@ CLUES: tuple[tuple[Sound, re.Pattern], ...] = (
     ("stat", re.compile(r"\d[\d,.]*\s*(?:%|퍼센트|배|명|건|만원|억)|설문|통계|percent|survey", re.I)),
     ("key", re.compile(r"핵심|결론|중요|기억하세요|정리하면|takeaway|remember", re.I)),
 )
-# Generated sine envelopes. This original sound set is dedicated to the public domain (CC0).
-TUNES = {"start": (523.25, 659.25, 880), "end": (659.25, 523.25, 392), "key": (784, 1046.5),
-         "stat": (440, 660, 990), "twist": (440, 329.63, 554.37), "transition": (293.66, 440)}
+# Original CC0 percussive sound design: filtered noise and damped low impacts.
 EFFECT_LENGTH = 0.54
 STEREO = "aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo"
 
@@ -122,26 +121,40 @@ def plan_brand(source: Path, clip_start: float, timeline: Timeline, cues: list[C
         initial = len(events)
         for _, event in sorted(candidates, key=lambda item: (item[0], item[1].time)):
             separated = all(abs(event.time - existing.time) >=
-                            (3.25 if event.kind == existing.kind else 1.0 if existing.kind in ("start", "end") else 1.25)
+                            (8.0 if existing.kind not in ("start", "end") else 2.0)
                             for existing in events)
             if event.time + EFFECT_LENGTH <= base.offset + base.body and separated:
                 events.append(event)
-                if len(events) - initial == 6:
+                if len(events) - initial == 2:
                     break
     return BrandPlan(fps, body_frames, intro, outro, tuple(sorted(events, key=lambda event: event.time)))
 
 
 def make_sound(kind: Sound, path: Path) -> Path:
-    notes = TUNES[kind]
     frames = round(48000 * EFFECT_LENGTH)
     samples = array("h")
+    rng = random.Random(84)
+    low = 0.0
+    smooth = 0.0
     for index in range(frames):
-        position = index * len(notes) / frames
-        note = min(len(notes) - 1, int(position))
-        fraction = position - note
-        envelope = math.sin(math.pi * fraction) ** 1.5
-        time = index / 48000
-        samples.append(round(19000 * envelope * math.sin(math.tau * notes[note] * time)))
+        t = index / 48000
+        noise = rng.uniform(-1, 1)
+        low += .045 * (noise - low)
+        smooth += .22 * (noise - smooth)
+        attack = min(1.0, t / .006)
+        tail = min(1.0, max(0.0, (EFFECT_LENGTH - t) / .04))
+        if kind == "transition":
+            env = math.sin(math.pi * min(1.0, t / .42)) ** 2 if t < .42 else 0
+            value = 1.1 * (smooth - low) * env
+        elif kind in ("key", "stat"):
+            value = .65 * (smooth - low) * math.exp(-t / .035)
+            value += .35 * math.sin(math.tau * 145 * t) * math.exp(-t / .025)
+        else:
+            decay = .085 if kind == "start" else .06
+            value = .65 * math.sin(math.tau * (95 * t + 3 * (1 - math.exp(-t / .035)))) * math.exp(-t / decay)
+            value += .65 * (smooth - low) * math.exp(-t / .045)
+            value += .3 * low * math.exp(-t / .12)
+        samples.append(round(16000 * max(-1.0, min(1.0, value * attack * tail))))
     with wave.open(str(path), "wb") as target:
         target.setparams((1, 2, 48000, 0, "NONE", "not compressed"))
         target.writeframes(samples.tobytes())

@@ -153,11 +153,11 @@ class AutoEdit(ConfigModel):
 
 class BrandAudio(ConfigModel):
     signature: bool = True
-    automatic: bool = True
+    automatic: bool = False
     music: Path | None = None
     effects: dict[Sound, Path] = Field(default_factory=dict)
     music_db: float = Field(-20, ge=-60, le=6)
-    effects_db: float = Field(-14, ge=-60, le=6)
+    effects_db: float = Field(-18, ge=-60, le=6)
     ducking: int = Field(65, ge=0, le=100)
 
 
