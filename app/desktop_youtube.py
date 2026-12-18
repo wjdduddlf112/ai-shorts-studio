@@ -1,9 +1,11 @@
 """Explicit consent and review screens for YouTube operations."""
 
+import re
 from datetime import datetime, timezone
 from pathlib import Path
 
-from PySide6.QtCore import QDateTime
+from PySide6.QtCore import QDateTime, QUrl
+from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
     QCheckBox, QComboBox, QDateTimeEdit, QDialog, QFileDialog, QFormLayout, QHBoxLayout,
     QLineEdit, QListWidget, QMessageBox, QPlainTextEdit, QVBoxLayout,
@@ -11,6 +13,7 @@ from PySide6.QtWidgets import (
 
 from app.desktop_widgets import button, label
 from app.youtube_download import video_id
+from app.youtube_auth import YouTubeError
 from app.youtube_publish import Metadata, Post, apply_posting_template, saved_post
 
 PRIVACY = {"private": "비공개", "unlisted": "일부 공개", "public": "공개"}
@@ -113,8 +116,15 @@ class ChannelDialog(QDialog):
         layout.addLayout(form)
         layout.addWidget(label("게시 이력", "title"))
         layout.addWidget(entries, 1)
+        manage = button("게시 이력 관리")
+        manage.clicked.connect(self.manage_history)
+        layout.addWidget(manage)
         layout.addWidget(self.error)
         layout.addWidget(save)
+
+    def manage_history(self):
+        self.action = "history"
+        super().accept()
 
     def connection(self):
         if not self.channel:
@@ -151,9 +161,10 @@ class ChannelDialog(QDialog):
 
 
 class PublishDialog(QDialog):
-    def __init__(self, metadata: Metadata, draft_note: str, channel: dict, parent, previous: Post | None = None, preferences: dict | None = None):
+    def __init__(self, metadata: Metadata, draft_note: str, channel: dict, parent, previous: Post | None = None, preferences: dict | None = None, *, save_only: bool = False):
         super().__init__(parent)
-        self.setWindowTitle("YouTube 게시 확인")
+        self.save_only = save_only
+        self.setWindowTitle("업로드 신청 수정" if save_only else "YouTube 게시 확인")
         self.resize(530, 475)
         self.result_post = None
         self.title = QLineEdit(metadata.title)
@@ -183,7 +194,7 @@ class PublishDialog(QDialog):
                 self.time.setDateTime(QDateTime.fromSecsSinceEpoch(int(previous.publish_at.timestamp())))
         self.error = label("", "error")
         self.error.setWordWrap(True)
-        submit = button("설정 확인 후 업로드", primary=True)
+        submit = button("수정 내용 저장" if save_only else "설정 확인 후 업로드", primary=True)
         submit.clicked.connect(self.accept)
         self.fix_button = button("입력 항목 확인")
         self.fix_button.hide()
@@ -242,7 +253,7 @@ class PublishDialog(QDialog):
                                      self.privacy: "공개 범위 선택하기", self.time: "예약 시각 수정하기"}.get(self.invalid_field, "입력 항목 확인"))
             self.fix_button.show()
             return
-        if post.publish_at or post.privacy != "private":
+        if not self.save_only and (post.publish_at or post.privacy != "private"):
             when = self.time.dateTime().toString("yyyy-MM-dd HH:mm") + " (이 PC 기준)" if post.publish_at else "즉시"
             privacy = "예약 시 공개 (현재 비공개)" if post.publish_at else PRIVACY[post.privacy]
             if QMessageBox.question(self, "최종 공개 범위 확인", f"공개 범위: {privacy}\n게시 시각: {when}\n이 설정으로 게시할까요?",
@@ -251,3 +262,164 @@ class PublishDialog(QDialog):
                 return
         self.result_post = post
         super().accept()
+
+class HistoryDialog(QDialog):
+    """Manage local pending requests and open the exact uploaded video's editor."""
+
+    def __init__(self, publisher, channel: dict, parent):
+        super().__init__(parent)
+        self.publisher = publisher
+        self.channel = channel
+        self.rows = []
+        self.setWindowTitle("YouTube 업로드 관리")
+        self.resize(700, 490)
+        self.entries = QListWidget()
+        self.entries.setAccessibleName("업로드 신청 및 게시 이력")
+        self.entries.setWordWrap(True)
+        self.show_hidden = QCheckBox("숨긴 게시 이력 포함")
+        self.refresh_button = button("목록 새로고침")
+        self.edit_button = button("업로드 신청 수정")
+        self.remove_button = button("미완료 신청 삭제")
+        self.studio_button = button("YouTube에서 수정")
+        self.hide_button = button("이력 숨기기")
+        self.detail = label("", "muted")
+        self.detail.setWordWrap(True)
+        self.error = label("", "error")
+        self.error.setWordWrap(True)
+        close = button("닫기")
+        close.clicked.connect(self.accept)
+        layout = QVBoxLayout(self)
+        note = label("미완료 신청은 앱에서 수정·삭제할 수 있습니다. 이미 업로드한 영상의 제목·예약·공개 범위·삭제는 YouTube Studio에서 관리합니다. 아래는 마지막 로컬 기록입니다.", "muted")
+        note.setWordWrap(True)
+        layout.addWidget(note)
+        top = QHBoxLayout()
+        top.addWidget(self.show_hidden)
+        top.addStretch()
+        top.addWidget(self.refresh_button)
+        layout.addLayout(top)
+        layout.addWidget(self.entries, 1)
+        layout.addWidget(self.detail)
+        actions = QHBoxLayout()
+        for control in (self.edit_button, self.remove_button, self.studio_button, self.hide_button):
+            actions.addWidget(control)
+        layout.addLayout(actions)
+        layout.addWidget(self.error)
+        layout.addWidget(close)
+        self.entries.currentRowChanged.connect(self.update_actions)
+        self.show_hidden.toggled.connect(self.reload)
+        self.refresh_button.clicked.connect(self.reload)
+        self.edit_button.clicked.connect(self.edit_pending)
+        self.remove_button.clicked.connect(self.remove_pending)
+        self.studio_button.clicked.connect(self.open_studio)
+        self.hide_button.clicked.connect(self.toggle_hidden)
+        self.reload()
+
+    def selected(self):
+        row = self.entries.currentRow()
+        return self.rows[row] if 0 <= row < len(self.rows) else None
+
+    def reload(self, *_):
+        selected = self.selected()
+        try:
+            rows = self.publisher.history(include_hidden=self.show_hidden.isChecked())
+        except (OSError, ValueError, YouTubeError) as exc:
+            self.error.setText(str(exc))
+            rows = []
+        self.entries.blockSignals(True)
+        self.entries.clear()
+        self.rows = rows
+        states = {"uploading": "미완료", "retry": "재시도 대기", "cancelled": "중단됨",
+                  "uncertain": "결과 확인 필요", "published": "업로드 완료"}
+        selected_row = 0
+        for index, row in enumerate(rows):
+            state = states.get(row["status"], row["status"])
+            if row["hidden"]:
+                state += " · 숨김"
+            privacy = row.get("actual_privacy") or row["privacy"]
+            detail = [row["channel"], PRIVACY.get(privacy, privacy), state]
+            if row["actual_schedule"] or row["scheduled"]:
+                detail.append("예약 " + (row["actual_schedule"] or row["scheduled"]))
+            self.entries.addItem(row["title"] + "\n" + " · ".join(str(part) for part in detail))
+            if selected and selected["key"] == row["key"]:
+                selected_row = index
+        self.entries.setCurrentRow(selected_row if rows else -1)
+        self.entries.blockSignals(False)
+        self.update_actions()
+
+    def update_actions(self, *_):
+        row = self.selected()
+        editable = bool(row and row["editable"] and self.channel.get("id") == row["channel_id"])
+        published = bool(row and row["status"] == "published")
+        self.edit_button.setEnabled(editable)
+        self.remove_button.setEnabled(editable)
+        self.studio_button.setEnabled(bool(row and (published or not row["editable"])))
+        self.hide_button.setEnabled(published)
+        self.hide_button.setText("이력 복원" if row and row["hidden"] else "이력 숨기기")
+        if not row:
+            detail = "게시 이력이 없습니다."
+        elif published:
+            detail = "YouTube Studio에서 실제 게시 정보를 확인·수정하세요. 이력 숨김은 영상이나 중복 방지 기록을 삭제하지 않습니다."
+        elif editable:
+            detail = "수정 내용은 다음 수동 업로드 재시도 시 적용됩니다. 신청 삭제는 기존 미완료 세션을 버립니다."
+        elif row["editable"]:
+            detail = "신청을 수정하려면 이 영상의 채널을 연결하세요."
+        else:
+            detail = "마지막 업로드 결과가 불확실할 수 있습니다. 중복 게시 방지를 위해 YouTube에서 먼저 확인하세요."
+        self.detail.setText(detail)
+
+    def edit_pending(self):
+        row = self.selected()
+        if not row or not self.edit_button.isEnabled():
+            return
+        try:
+            post = self.publisher.pending_post(row["key"], row["revision"])
+            dialog = PublishDialog(post.metadata, "미완료 신청 수정 · 저장해도 업로드하지 않습니다.",
+                                   self.channel, self, post, save_only=True)
+            try:
+                if dialog.exec() and dialog.result_post is not None:
+                    self.publisher.update_pending(row["key"], row["revision"], dialog.result_post)
+                    self.error.setText("")
+                    self.reload()
+            finally:
+                dialog.deleteLater()
+        except (OSError, ValueError, YouTubeError) as exc:
+            self.error.setText(str(exc))
+
+    def remove_pending(self):
+        row = self.selected()
+        if not row or not self.remove_button.isEnabled():
+            return
+        if QMessageBox.question(self, "미완료 신청 삭제",
+                                f"{row['title']}의 미완료 업로드 신청을 삭제할까요?\n"
+                                "영상 파일은 그대로 유지되며 다음 업로드는 처음부터 시작됩니다.",
+                                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                                QMessageBox.StandardButton.No) != QMessageBox.StandardButton.Yes:
+            return
+        try:
+            self.publisher.remove_pending(row["key"], row["revision"])
+            self.error.setText("")
+            self.reload()
+        except (OSError, ValueError, YouTubeError) as exc:
+            self.error.setText(str(exc))
+
+    def open_studio(self):
+        row = self.selected()
+        if not row:
+            return
+        ident = row.get("video_id")
+        url = ("https://studio.youtube.com/video/" + ident + "/edit"
+               if isinstance(ident, str) and re.fullmatch(r"[A-Za-z0-9_-]{11}", ident)
+               else "https://studio.youtube.com/")
+        if not QDesktopServices.openUrl(QUrl(url)):
+            self.error.setText("YouTube Studio를 열 수 없습니다.")
+
+    def toggle_hidden(self):
+        row = self.selected()
+        if not row or not self.hide_button.isEnabled():
+            return
+        try:
+            self.publisher.hide_history(row["key"], row["revision"], not bool(row["hidden"]))
+            self.error.setText("")
+            self.reload()
+        except (OSError, ValueError, YouTubeError) as exc:
+            self.error.setText(str(exc))

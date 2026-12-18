@@ -269,3 +269,74 @@ def test_user_stopped_upload_resumes_without_creating_another_session(tmp_path, 
     assert publisher.previous_post(path, "channel") == post
     assert publisher.publish(path, post, "channel", lambda *_: None)["status"] == "published"
     assert sum("uploadType=resumable" in call[1] for call in transport.calls) == 1
+
+
+def test_manage_incomplete_request_keeps_duplicate_protection(tmp_path, monkeypatch):
+    monkeypatch.setattr("app.youtube_publish.CHUNK", 4)
+    path, publisher, transport = publisher_fixture(tmp_path, iter([
+        Reply(308, {"range": "bytes=0-3"}, {}),
+        Reply(308, {"range": "bytes=0-3"}, {}),
+        Reply(308, {"range": "bytes=0-7"}, {}),
+        Reply(201, {}, {"id": "abcdE123_-X", "status": {"privacyStatus": "private"}}),
+    ]))
+    post = Post(metadata=Metadata(title="기존 제목"), made_for_kids=False)
+    signal = Cancellation()
+    with signal.scope(), pytest.raises(Cancelled):
+        publisher.publish(path, post, "channel", lambda percent, _: signal.request() if percent else None)
+    row = publisher.history()[0]
+    assert row["editable"] and publisher.pending_post(row["key"], row["revision"]) == post
+    assert "session" not in row and "post" not in row
+    changed = Post(metadata=Metadata(title="수정 제목", description="새 설명", hashtags=["#Shorts"]),
+                   made_for_kids=True, publish_at=datetime.now(timezone.utc) + timedelta(hours=2))
+    calls = len(transport.calls)
+    publisher.update_pending(row["key"], row["revision"], changed)
+    assert len(transport.calls) == calls
+    record = publisher.upload_record(path, "channel")
+    assert record["session"] is None and record["status"] == "retry"
+    assert publisher.previous_post(path, "channel") == changed
+    with pytest.raises(YouTubeError, match="변경"):
+        publisher.remove_pending(row["key"], row["revision"])
+    assert publisher.publish(path, changed, "channel", lambda *_: None)["status"] == "published"
+    row = publisher.history()[0]
+    assert not row["editable"]
+    with pytest.raises(YouTubeError):
+        publisher.remove_pending(row["key"], row["revision"])
+    with pytest.raises(YouTubeError):
+        publisher.update_pending(row["key"], row["revision"], post)
+    publisher.hide_history(row["key"], row["revision"], True)
+    assert publisher.history() == []
+    assert publisher.publish(path, changed, "channel", lambda *_: None)["duplicate"]
+    row = publisher.history(include_hidden=True)[0]
+    publisher.hide_history(row["key"], row["revision"], False)
+    assert len(publisher.history()) == 1
+
+
+def test_remove_incomplete_but_not_ambiguous_request(tmp_path, monkeypatch):
+    monkeypatch.setattr("app.youtube_publish.CHUNK", 4)
+    path, publisher, transport = publisher_fixture(tmp_path, iter([Reply(308, {"range": "bytes=0-3"}, {})]))
+    post = Post(metadata=Metadata(title="취소할 신청"), made_for_kids=False)
+    signal = Cancellation()
+    with signal.scope(), pytest.raises(Cancelled):
+        publisher.publish(path, post, "channel", lambda percent, _: signal.request() if percent else None)
+    row = publisher.history()[0]
+    records = publisher.vault.read("uploads")
+    records[row["key"]]["final_sent"] = True
+    publisher.vault.write("uploads", records)
+    blocked = publisher.history()[0]
+    assert not blocked["editable"]
+    with pytest.raises(YouTubeError):
+        publisher.remove_pending(blocked["key"], blocked["revision"])
+    with pytest.raises(YouTubeError):
+        publisher.update_pending(blocked["key"], blocked["revision"], post)
+    records = publisher.vault.read("uploads")
+    records[row["key"]]["status"] = "uncertain"
+    publisher.vault.write("uploads", records)
+    blocked = publisher.history()[0]
+    with pytest.raises(YouTubeError):
+        publisher.hide_history(blocked["key"], blocked["revision"], True)
+    # Safe incomplete state, after an explicit non-final server response.
+    records[row["key"]].update(final_sent=False, status="retry")
+    publisher.vault.write("uploads", records)
+    row = publisher.history()[0]
+    publisher.remove_pending(row["key"], row["revision"])
+    assert publisher.history() == [] and path.read_bytes() == b"abcdefghijkl"

@@ -31,6 +31,8 @@ CASES = [
     "test_title_preview_reacts_without_rerendering",
     "test_title_candidate_selection_uses_saved_data",
     "test_candidate_review_dialog_selection_and_worker_handoff",
+    "test_remove_and_restore_queue_and_results",
+    "test_history_management_dialog",
 ]
 
 
