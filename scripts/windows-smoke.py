@@ -56,7 +56,7 @@ def main(destination: Path) -> None:
     settings.brand.audio.music = assets / "bed.wav"
     command(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i",
              "aevalsrc=0.055*sin(2*PI*130.81*t)+0.045*sin(2*PI*196*t):s=48000:d=4", str(settings.brand.audio.music)])
-    settings.brand.audio.effects["stat"] = make_sound("stat", assets / "custom-stat.wav")
+    settings.brand.audio.effects["start"] = make_sound("start", assets / "custom-start.wav")
     source = settings.paths.input / "Windows-smoke.mp4"
     pauses = "+".join(f"between(t,{5.22 + i * 6},{6.48 + i * 6})" for i in range(4))
     command(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=size=640x360:rate=30",
@@ -95,7 +95,7 @@ def main(destination: Path) -> None:
         raise RuntimeError("Rendered short did not pass the video and audio stream checks")
     actual = report["clips"][0]["verified_output"]["branding"]
     events = {effect["kind"] for effect in actual["effects"]}
-    if actual["title_mode"] != "full" or not actual["music"] or not {"start", "end", "stat", "transition"} <= events:
+    if actual["title_mode"] != "full" or not actual["music"] or events != {"start"} or not actual["effects"][0]["custom"]:
         raise RuntimeError(f"Expected branding did not render: {actual}")
     if abs(actual["intro_seconds"] - 1.1) > 0.01 or abs(actual["outro_seconds"] - 0.9) > 0.01:
         raise RuntimeError("The installed engine did not retain both branded segments")

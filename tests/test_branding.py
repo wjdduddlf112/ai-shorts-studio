@@ -34,10 +34,13 @@ def test_signature_and_cue_types_stay_on_the_retimed_clock(monkeypatch):
     monkeypatch.setattr("app.branding.scene_changes", lambda *_: [6, 12.5])
     cues = [Cue(2, 2.8, ("핵심만 기억하세요.",)), Cue(4, 4.8, ("응답 중 37%입니다.",)),
             Cue(7, 7.8, ("알고 보니 반전이 있었습니다.",))]
-    plan = plan_brand(Path("example.mp4"), 0, timeline, cues, Brand(), 30)
+    brand = Brand()
+    brand.audio.automatic = True
+    brand.audio.ending = True
+    plan = plan_brand(Path("example.mp4"), 0, timeline, cues, brand, 30)
     times = [(effect.kind, effect.time) for effect in plan.effects]
-    assert [kind for kind, _ in times] == ["start", "key", "stat", "twist", "transition", "end"]
-    assert times[4][1] == pytest.approx(9.6)
+    assert [kind for kind, _ in times] == ["start", "twist", "end"]
+    assert times[1][1] == pytest.approx(7)
     assert times[-1][1] == pytest.approx(plan.duration - 0.54)
 
 
@@ -103,6 +106,26 @@ def test_brand_render_muxes_rolls_shifts_subtitles_and_ducks_music(tmp_path, set
         samples = array("h", data)
         return abs(sum(value * cmath.exp(-1j * math.tau * frequency * i / 8000) for i, value in enumerate(samples))) / len(samples)
 
-    assert amplitude(0.03, 523.25, 0.10) > 150
+    onset = subprocess.check_output(["ffmpeg", "-v", "error", "-i", str(stem.with_suffix(".mp4")),
+                                     "-t", "0.32", "-map", "0:a", "-ac", "1", "-ar", "8000", "-f", "s16le", "-"])
+    assert max(map(abs, array("h", onset))) > 100
     assert amplitude(2.2, 440) > 300
     assert amplitude(5.6, 1000) >= 1.5 * amplitude(2.2, 1000)
+
+
+def test_default_effects_are_signature_only(monkeypatch):
+    brand = Brand()
+    timeline = Timeline((Span(0, 20),))
+    plan = plan_brand(Path("example.mp4"), 0, timeline, [Cue(5, 6, ("핵심",))], brand, 30)
+    assert [event.kind for event in plan.effects] == ["start"]
+
+
+def test_original_effects_are_deterministic_and_bounded(tmp_path):
+    for kind in ("start", "end", "key", "stat", "twist", "transition"):
+        path = make_sound(kind, tmp_path / (kind + ".wav"))
+        original = path.read_bytes()
+        assert make_sound(kind, path).read_bytes() == original
+        with wave.open(str(path)) as sound:
+            samples = array("h", sound.readframes(sound.getnframes()))
+        assert len(samples) == 25920 and 1000 < max(map(abs, samples)) <= 16000
+        assert samples[0] == 0 and abs(samples[-1]) < 10

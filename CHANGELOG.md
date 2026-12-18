@@ -1,5 +1,12 @@
 # 변경 이력
 
+## v0.8.4
+
+- Enable a short opening whoosh by default; independent ending sound is opt-in.
+- Replace tonal beeps with original CC0 percussive impact, pop and whoosh sounds.
+- Default automatic mid-video effects off for new settings; preserve explicit existing settings and limit automatic effects to two, spaced at least eight seconds apart.
+- Keep music, custom sound files and signature controls. New default effect level is -18 dB.
+
 ## v0.8.3
 
 - 작업 대기열 영상 제거, 개별 쇼츠 및 완료된 작업 전체의 목록 제거·복원을 추가했습니다. 원본, 생성 파일, 편집본 및 게시 이력은 보존합니다.

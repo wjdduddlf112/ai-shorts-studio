@@ -3,7 +3,7 @@ Unicode true
 !include "x64.nsh"
 
 !ifndef APPVERSION
-  !define APPVERSION "0.8.3"
+  !define APPVERSION "0.8.4"
 !endif
 !ifndef OUTPUT_DIR
   !define OUTPUT_DIR "."
