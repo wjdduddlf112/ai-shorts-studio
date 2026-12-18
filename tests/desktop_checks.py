@@ -895,3 +895,90 @@ def test_caption_tools_and_manual_line_breaks(window, settings, tmp_path, film, 
     window.clips.setCurrentRow(1)
     assert not editor.caption_undo_button.isEnabled()
     assert editor.edit().captions[0].text == "기존 자막입니다."
+
+
+def test_remove_and_restore_queue_and_results(window, settings, tmp_path, film, korean_transcript, monkeypatch):
+    from PySide6.QtWidgets import QMessageBox, QInputDialog
+    from app.editing import jobs_in
+    source, job = put_job(settings, tmp_path, film, korean_transcript)
+    window.enqueue([source])
+    assert window.remove_queue_button.isEnabled()
+    window.remove_queue_button.click()
+    assert window.queue_view.count() == 0 and window.queue == {}
+    assert source.is_file()
+    window.refresh_results()
+    assert window.clips.count() == 2
+    monkeypatch.setattr(QMessageBox, "question", lambda *args: QMessageBox.StandardButton.No)
+    window.remove_clip_action.trigger()
+    assert window.clips.count() == 2
+    monkeypatch.setattr(QMessageBox, "question", lambda *args: QMessageBox.StandardButton.Yes)
+    removed = window.active.stem
+    window.remove_clip_action.trigger()
+    assert window.clips.count() == 1 and window.active.stem != removed
+    assert (job / (removed + ".mp4")).is_file()
+    window.refresh_results()
+    assert window.clips.count() == 1
+    assert len(jobs_in(settings.paths.output, include_hidden=True)[0][1]) == 2
+    window.remove_job_action.trigger()
+    assert window.clips.count() == 0 and window.active is None
+    assert not window.remove_clip_action.isEnabled()
+    monkeypatch.setattr(QInputDialog, "getItem", lambda *args: (args[3][0], True))
+    window.restore_results_action.trigger()
+    assert window.clips.count() == 2 and source.is_file()
+    window.refresh_results()
+    assert window.clips.count() == 2
+
+
+def test_history_management_dialog(window, tmp_path, monkeypatch):
+    from PySide6.QtWidgets import QMessageBox
+    from app.desktop_youtube import HistoryDialog, PublishDialog
+    from app.youtube_publish import Publisher, Post
+    from app.youtube_auth import Vault
+    vault = Vault(tmp_path / "isolated-youtube")
+    channel = {"id": "test", "title": "테스트 채널"}
+    vault.write("account", {"channel": channel})
+    post = Post(metadata=Metadata(title="기존 신청"), made_for_kids=False)
+    key = "test:" + "1" * 64
+    published = "test:" + "2" * 64
+    blocked = "test:" + "3" * 64
+    base = {"title": post.metadata.title, "channel": channel["title"], "privacy": "private",
+            "scheduled": None, "video_id": None, "session": None, "status": "retry", "payload": post.payload(),
+            "post": post.model_dump(mode="json"), "final_sent": False, "updated": "2026-12-18T00:00:00Z"}
+    vault.write("uploads", {key: base, published: base | {"title": "게시된 영상", "status": "published",
+                                                         "video_id": "abcdE123_-X", "final_sent": True},
+                            blocked: base | {"title": "확인 필요", "status": "uncertain", "final_sent": True}})
+    publisher = Publisher(vault)
+    dialog = HistoryDialog(publisher, channel, window)
+    def select_key(value):
+        dialog.entries.setCurrentRow(next(i for i, row in enumerate(dialog.rows) if row["key"] == value))
+    def amend(popup):
+        assert popup.save_only
+        popup.title.setText("수정한 제목")
+        popup.accept()
+        return 1
+    try:
+        select_key(key)
+        assert dialog.edit_button.isEnabled() and dialog.remove_button.isEnabled()
+        monkeypatch.setattr(PublishDialog, "exec", amend)
+        dialog.edit_button.click()
+        assert vault.read("uploads")[key]["title"] == "수정한 제목"
+        select_key(published)
+        assert not dialog.edit_button.isEnabled() and not dialog.remove_button.isEnabled()
+        urls = []
+        monkeypatch.setattr("app.desktop_youtube.QDesktopServices.openUrl", lambda url: urls.append(url.toString()) or True)
+        dialog.studio_button.click()
+        assert urls == ["https://studio.youtube.com/video/abcdE123_-X/edit"]
+        dialog.hide_button.click()
+        assert not any(row["key"] == published for row in dialog.rows)
+        dialog.show_hidden.setChecked(True)
+        select_key(published)
+        assert dialog.hide_button.text() == "이력 복원"
+        dialog.hide_button.click()
+        select_key(blocked)
+        assert not dialog.edit_button.isEnabled() and not dialog.remove_button.isEnabled() and not dialog.hide_button.isEnabled()
+        select_key(key)
+        monkeypatch.setattr(QMessageBox, "question", lambda *args: QMessageBox.StandardButton.Yes)
+        dialog.remove_button.click()
+        assert key not in vault.read("uploads") and published in vault.read("uploads")
+    finally:
+        dialog.deleteLater()

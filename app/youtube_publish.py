@@ -1,5 +1,6 @@
 """YouTube metadata and resumable publishing, with local duplicate protection."""
 
+import hashlib
 import json
 import re
 import time
@@ -160,10 +161,77 @@ class Publisher:
                                  "scheduled": record.get("scheduled")}
         return result
 
-    def history(self) -> list[dict]:
+    @staticmethod
+    def _revision(record: dict) -> str:
+        return hashlib.sha256(json.dumps(record, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+
+    @staticmethod
+    def _editable(record: dict) -> bool:
+        # Once the last bytes might have been accepted, only reconcile/resume
+        # the original request. Removing it could let a duplicate be published.
+        return (record.get("status") in ("uploading", "retry", "cancelled")
+                and record.get("final_sent") is False and not record.get("video_id"))
+
+    def history(self, *, include_hidden: bool = False) -> list[dict]:
         records = self.vault.read("uploads")
-        return [{key: record[key] for key in ("title", "channel", "privacy", "scheduled", "updated", "status", "video_id")}
-                for record in sorted(records.values(), key=lambda item: item["updated"], reverse=True)]
+        result = []
+        for key, record in sorted(records.items(), key=lambda pair: pair[1]["updated"], reverse=True):
+            if record.get("hidden") and not include_hidden:
+                continue
+            result.append({field: record.get(field) for field in
+                           ("title", "channel", "privacy", "scheduled", "updated", "status", "video_id",
+                            "actual_privacy", "actual_schedule", "hidden")} |
+                          {"key": key, "channel_id": key.split(":", 1)[0], "revision": self._revision(record),
+                           "editable": self._editable(record)})
+        return result
+
+    def _history_record(self, key: str, revision: str, records: dict, *, editable=False) -> dict:
+        record = records.get(key)
+        if not record or self._revision(record) != revision:
+            raise YouTubeError("게시 이력이 변경되었습니다. 목록을 다시 확인하세요.")
+        if editable:
+            channel = self.vault.read("account").get("channel", {}).get("id")
+            if not channel or key.split(":", 1)[0] != channel:
+                raise YouTubeError("해당 영상의 YouTube 채널을 먼저 연결하세요.")
+            if not self._editable(record):
+                raise YouTubeError("마지막 업로드 결과를 먼저 확인해야 합니다. 중복 게시 방지를 위해 수정·삭제할 수 없습니다.")
+        return record
+
+    def pending_post(self, key: str, revision: str) -> Post:
+        record = self._history_record(key, revision, self.vault.read("uploads"), editable=True)
+        return Post.model_validate(record["post"])
+
+    def update_pending(self, key: str, revision: str, post: Post) -> None:
+        """Save an amended request, without starting an upload."""
+        payload = post.payload()
+        with file_lock(self.vault.root / "publish.lock"):
+            records = self.vault.read("uploads")
+            record = self._history_record(key, revision, records, editable=True)
+            if record["payload"] != payload:
+                # Old session has the old metadata. No final bytes were sent.
+                record["session"] = None
+            record.update(title=post.metadata.title, privacy=post.privacy, scheduled=payload["status"].get("publishAt"),
+                          payload=payload, post=post.model_dump(mode="json"), status="retry",
+                          updated=datetime.now(timezone.utc).isoformat(timespec="seconds"))
+            self.vault.write("uploads", records)
+
+    def remove_pending(self, key: str, revision: str) -> None:
+        """Forget only a demonstrably incomplete request; never delete a YouTube video."""
+        with file_lock(self.vault.root / "publish.lock"):
+            records = self.vault.read("uploads")
+            self._history_record(key, revision, records, editable=True)
+            del records[key]
+            self.vault.write("uploads", records)
+
+    def hide_history(self, key: str, revision: str, hidden: bool) -> None:
+        """Hide a completed receipt, while retaining duplicate-upload protection."""
+        with file_lock(self.vault.root / "publish.lock"):
+            records = self.vault.read("uploads")
+            record = self._history_record(key, revision, records)
+            if record.get("status") != "published":
+                raise YouTubeError("완료된 게시 이력만 숨길 수 있습니다.")
+            record["hidden"] = hidden
+            self.vault.write("uploads", records)
 
     def upload_record(self, path: Path, channel_id: str) -> dict:
         check()

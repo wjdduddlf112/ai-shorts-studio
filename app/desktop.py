@@ -14,7 +14,7 @@ from PySide6.QtCore import QCoreApplication, QEvent, QSettings, QThread, QTimer,
 from PySide6.QtGui import QDesktopServices, QFont, QFontDatabase, QFontMetrics, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QScrollArea, QFileDialog, QFrame, QHBoxLayout, QListWidget, QListWidgetItem, QMainWindow,
-    QInputDialog, QMessageBox, QProgressBar, QSplitter, QStackedWidget, QVBoxLayout, QWidget,
+    QInputDialog, QMenu, QMessageBox, QProgressBar, QSplitter, QStackedWidget, QVBoxLayout, QWidget,
 )
 
 from app.cancel import Cancellation, Cancelled, check
@@ -22,8 +22,8 @@ from app.config import ROOT, Settings, load_settings
 from app.desktop_brand import BrandDialog, BrandPresets
 from app.desktop_title import TitlePreview
 from app.desktop_widgets import LAYOUTS, STYLE, Editor, Preview, SettingsDialog, apply_preferences, button, divider, label
-from app.desktop_youtube import PRIVACY, ChannelDialog, DownloadDialog, PublishDialog
-from app.editing import Clip, jobs_in, read_edit, render_edit, source_captions
+from app.desktop_youtube import PRIVACY, ChannelDialog, DownloadDialog, HistoryDialog, PublishDialog
+from app.editing import Clip, hidden_stems, jobs_in, read_edit, render_edit, set_hidden, source_captions
 from app.external_srt import sidecar_for
 from app.srt_preferences import KEY as SRT_LINKS_KEY, dump_links, load_links, needs_relink, source_version
 from app.hardware import inspect, ollama_profile
@@ -226,6 +226,7 @@ class StudioWindow(QMainWindow):
         self.publish_status.setAccessibleName("YouTube 업로드 준비 상태")
         self.publish_status.setWordWrap(True)
         self.upload_status_button = button("게시 상태 확인")
+        self.history_button = button("게시 이력 관리")
         self.studio_button = button("YouTube Studio")
         self.start_button = button("AI 분석 시작", primary=True)
         self.start_button.setEnabled(False)
@@ -245,7 +246,9 @@ class StudioWindow(QMainWindow):
         self.open_button = button("결과 폴더 열기")
         self.queue_view = QListWidget()
         self.queue_view.setAccessibleName("작업 대기열")
-        self.queue_view.setMinimumHeight(90)
+        self.queue_view.setMinimumHeight(64)
+        self.remove_queue_button = button("선택 제거")
+        self.remove_queue_button.setToolTip("대기열에서만 제거합니다. 원본 파일과 SRT는 유지합니다.")
         self.srt_button = button("SRT 연결·변경")
         self.srt_reset_button = button("자동 매칭")
         self.srt_unlink_button = button("Whisper 사용")
@@ -258,6 +261,15 @@ class StudioWindow(QMainWindow):
         self.results.setAccessibleName("완료된 작업")
         self.clips = QListWidget()
         self.clips.setAccessibleName("생성된 쇼츠")
+        self.clips.setMinimumHeight(64)
+        self.result_management_button = button("제거·복원")
+        self.result_management_button.setAccessibleName("생성된 쇼츠 제거 및 복원")
+        self.result_management_menu = QMenu(self)
+        self.remove_clip_action = self.result_management_menu.addAction("쇼츠 제거")
+        self.remove_job_action = self.result_management_menu.addAction("작업 전체 제거")
+        self.result_management_menu.addSeparator()
+        self.restore_results_action = self.result_management_menu.addAction("제거한 결과 복원")
+        self.result_management_button.setMenu(self.result_management_menu)
         for view in (self.queue_view, self.clips):
             view.setWordWrap(True)
             view.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
@@ -292,9 +304,14 @@ class StudioWindow(QMainWindow):
         self.srt_reset_button.clicked.connect(lambda: self.set_srt_link(self.selected_queue_source(), None))
         self.srt_unlink_button.clicked.connect(lambda: self.set_srt_link(self.selected_queue_source(), "whisper"))
         self.queue_view.currentItemChanged.connect(lambda *_: self.update_srt_controls())
+        self.remove_queue_button.clicked.connect(self.remove_queue_source)
+        self.remove_clip_action.triggered.connect(lambda: self.remove_results(False))
+        self.remove_job_action.triggered.connect(lambda: self.remove_results(True))
+        self.restore_results_action.triggered.connect(self.restore_results)
         self.folder_button.clicked.connect(self.choose_folder)
         self.url_button.clicked.connect(self.choose_youtube)
         self.channel_button.clicked.connect(self.youtube_channel)
+        self.history_button.clicked.connect(self.upload_history)
         self.publish_button.clicked.connect(self.prepare_publish)
         self.upload_status_button.clicked.connect(lambda: self.refresh_upload_states())
         self.studio_button.clicked.connect(self.open_youtube_studio)
@@ -343,6 +360,13 @@ class StudioWindow(QMainWindow):
         panes.setHandleWidth(11)
         left, left_layout = panel("작업 대기열")
         left.setMinimumWidth(244)
+        left_layout.setContentsMargins(12, 10, 12, 10)
+        left_layout.setSpacing(6)
+        queue_title = left_layout.takeAt(0).widget()
+        queue_header = QHBoxLayout()
+        queue_header.addWidget(queue_title, 1)
+        queue_header.addWidget(self.remove_queue_button)
+        left_layout.addLayout(queue_header)
         drop = label("영상·SRT·폴더를 여기에 놓으세요")
         drop.setAlignment(Qt.AlignmentFlag.AlignCenter)
         drop.setObjectName("dropZone")
@@ -361,7 +385,10 @@ class StudioWindow(QMainWindow):
         left_layout.addWidget(self.review_candidates)
         left_layout.addWidget(self.start_button)
         left_layout.addWidget(divider())
-        left_layout.addWidget(label("생성된 쇼츠", "title"))
+        result_header = QHBoxLayout()
+        result_header.addWidget(label("생성된 쇼츠", "title"), 1)
+        result_header.addWidget(self.result_management_button)
+        left_layout.addLayout(result_header)
         left_layout.addWidget(self.results)
         left_layout.addWidget(self.clips, 3)
         center, center_layout = panel("미리보기")
@@ -390,6 +417,7 @@ class StudioWindow(QMainWindow):
         posting_row.addWidget(label("YouTube 게시", "title"))
         posting_row.addWidget(self.publish_status, 1)
         posting_row.addWidget(self.upload_status_button)
+        posting_row.addWidget(self.history_button)
         posting_row.addWidget(self.studio_button)
         posting_row.addWidget(self.publish_button)
         area.addWidget(posting_bar)
@@ -459,7 +487,9 @@ class StudioWindow(QMainWindow):
             action, client_path, values = dialog.action, dialog.client_path, dialog.values()
         finally:
             dialog.deleteLater()
-        if action == "connect":
+        if action == "history":
+            self.upload_history()
+        elif action == "connect":
             self.set_status("브라우저에서 Google에 로그인하고 YouTube 채널을 선택하세요.")
 
             def connected(result):
@@ -478,6 +508,25 @@ class StudioWindow(QMainWindow):
         else:
             self.save_posting(values)
             self.set_status("YouTube 게시 설정을 저장했습니다.")
+
+    def upload_history(self):
+        if self.task or self.watch_button.isChecked():
+            return
+        try:
+            channel = self.publisher.vault.read("account").get("channel", {})
+            dialog = HistoryDialog(self.publisher, channel, self)
+            try:
+                dialog.exec()
+            finally:
+                dialog.deleteLater()
+            # Clear cached receipts after management; reread them by file hash
+            # before showing status or starting another upload.
+            self.clip_records.clear()
+            self.update_buttons()
+            if self.active and channel:
+                self.refresh_upload_states()
+        except (OSError, ValueError, YouTubeError) as exc:
+            self.set_status(f"게시 이력을 읽을 수 없습니다. {exc}", True)
 
     @staticmethod
     def publishing_metadata(path, title, summary, settings):
@@ -550,7 +599,7 @@ class StudioWindow(QMainWindow):
             "reconnect": ("다시 인증하기", self.reconnect_youtube),
             "render": ("재렌더링하기", self.rerender),
             "folder": ("결과 폴더 확인", self.open_folder),
-            "history": ("기존 업로드 확인", self.youtube_channel),
+            "history": ("기존 업로드 관리", self.upload_history),
             "retry": ("다시 확인하기", self.prepare_publish),
             "edit": ("편집 정보 확인", lambda: self.editor.title.setFocus()),
         }
@@ -588,6 +637,7 @@ class StudioWindow(QMainWindow):
         self.publish_status.style().unpolish(self.publish_status)
         self.publish_status.style().polish(self.publish_status)
         self.upload_status_button.setEnabled(self.task is None and bool(self.library))
+        self.history_button.setEnabled(self.task is None and not self.watch_button.isChecked())
         self.update_clip_labels()
 
     def current_channel_id(self):
@@ -855,6 +905,71 @@ class StudioWindow(QMainWindow):
         except (OSError, RuntimeError, ValueError) as exc:
             task.notice.emit(f"자동 게시를 중단했습니다. YouTube 게시 이력에서 확인하세요. {exc}", True)
 
+    def remove_queue_source(self):
+        path = self.selected_queue_source()
+        if path is None or self.task or self.watch_button.isChecked():
+            return
+        item = self.queue.pop(path)
+        self.queue_view.takeItem(self.queue_view.row(item))
+        self.set_status(f"{path.name} · 대기열에서 제거 (원본 유지)")
+        self.update_buttons()
+
+    def remove_results(self, whole_job: bool):
+        if self.task or self.watch_button.isChecked() or not self.active:
+            return
+        clips = (self.library.get(self.results.currentData(), []) if whole_job else [self.active])
+        if not clips:
+            return
+        title = "작업 전체 제거" if whole_job else "쇼츠 제거"
+        target = f"{clips[0].source.name}의 쇼츠 {len(clips)}개" if whole_job else clips[0].highlight.title
+        draft_note = "\n선택한 결과의 저장되지 않은 편집은 버립니다." if any((clip.job, clip.stem) in self.drafts for clip in clips) else ""
+        if QMessageBox.question(self, title, f"{target}을(를) 목록에서 제거할까요?\n"
+                                "원본과 생성 파일, YouTube 게시 영상은 유지됩니다. 나중에 복원할 수 있습니다." + draft_note,
+                                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                                QMessageBox.StandardButton.No) != QMessageBox.StandardButton.Yes:
+            return
+        try:
+            set_hidden(self.settings.paths.output, clips, True)
+        except (OSError, ValueError) as exc:
+            self.set_status(f"결과 제거 실패: {exc}", True)
+            return
+        for clip in clips:
+            self.drafts.pop((clip.job, clip.stem), None)
+        self.refresh_results()
+        self.set_status(f"쇼츠 {len(clips)}개 목록에서 제거했습니다. 파일은 유지됩니다.")
+
+    def restore_results(self):
+        if self.task or self.watch_button.isChecked():
+            return
+        try:
+            hidden = [clip for job, clips in jobs_in(self.settings.paths.output, include_hidden=True)
+                      for clip in clips if clip.stem in hidden_stems(job)]
+        except (OSError, ValueError) as exc:
+            self.set_status(f"제거 목록 읽기 실패: {exc}", True)
+            return
+        if not hidden:
+            self.set_status("복원할 결과가 없습니다.")
+            return
+        jobs = {}
+        for clip in hidden:
+            jobs.setdefault(clip.job, []).append(clip)
+        choices = [(f"작업 전체 · {clips[0].source.name} ({job.name}, {len(clips)}개)", clips)
+                   for job, clips in jobs.items() if len(clips) > 1]
+        choices.extend((f"{clip.source.name} · {clip.highlight.title} ({clip.job.name}/{clip.stem})", [clip])
+                       for clip in hidden)
+        labels = [name for name, _ in choices]
+        choice, accepted = QInputDialog.getItem(self, "제거한 결과 복원", "복원할 작업 또는 쇼츠", labels, 0, False)
+        if not accepted:
+            return
+        clips = choices[labels.index(choice)][1]
+        try:
+            set_hidden(self.settings.paths.output, clips, False)
+        except (OSError, ValueError) as exc:
+            self.set_status(f"결과 복원 실패: {exc}", True)
+            return
+        self.refresh_results(str(clips[0].job), clips[0].stem)
+        self.set_status(f"쇼츠 {len(clips)}개 결과를 복원했습니다.")
+
     def selected_queue_source(self):
         item = self.queue_view.currentItem()
         return next((path for path, value in self.queue.items() if value is item), None)
@@ -880,7 +995,7 @@ class StudioWindow(QMainWindow):
     def update_srt_controls(self):
         path = self.selected_queue_source()
         enabled = path is not None and self.task is None and not self.watch_button.isChecked()
-        for control in (self.srt_button, self.srt_reset_button, self.srt_unlink_button):
+        for control in (self.srt_button, self.srt_reset_button, self.srt_unlink_button, self.remove_queue_button):
             control.setEnabled(enabled)
         if path is None:
             self.srt_status.setText("영상 선택 후 자막 연결 가능")
@@ -1010,6 +1125,11 @@ class StudioWindow(QMainWindow):
         self.brand_button.setEnabled(idle and not self.watch_button.isChecked())
         self.url_button.setEnabled(idle and not self.watch_button.isChecked())
         self.channel_button.setEnabled(idle and not self.watch_button.isChecked())
+        can_manage = idle and not self.watch_button.isChecked()
+        self.result_management_button.setEnabled(can_manage)
+        self.remove_clip_action.setEnabled(can_manage and self.active is not None)
+        self.remove_job_action.setEnabled(can_manage and self.active is not None)
+        self.restore_results_action.setEnabled(can_manage)
         self.update_publish_button()
         self.update_srt_controls()
         self.editor.render_button.setEnabled(idle and self.active is not None and self.active.source.is_file())

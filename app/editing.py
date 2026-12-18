@@ -123,7 +123,37 @@ class Clip:
         return self.job
 
 
-def jobs_in(output: Path) -> list[tuple[Path, list[Clip]]]:
+ARCHIVE_FILE = ".hidden-clips.json"
+
+
+def hidden_stems(job: Path) -> set[str]:
+    """Only visibility is changed; generated files and job reports remain intact."""
+    try:
+        value = json_read(job / ARCHIVE_FILE)
+    except FileNotFoundError:
+        return set()
+    if not isinstance(value, list) or any(not isinstance(stem, str) or not STEM.fullmatch(stem) for stem in value):
+        raise ValueError("제거 목록을 읽을 수 없습니다.")
+    return set(value)
+
+
+def set_hidden(output: Path, clips: list[Clip], hidden: bool) -> None:
+    """Atomically change one job's list visibility without touching source or media."""
+    if not clips:
+        return
+    job = clips[0].job
+    root = output.resolve()
+    if (job.is_symlink() or job.resolve().parent != root
+            or any(clip.job != job or not STEM.fullmatch(clip.stem) for clip in clips)):
+        raise ValueError("선택한 결과 폴더를 확인하세요.")
+    with file_lock(job / ".visibility.lock"):
+        current = hidden_stems(job)
+        stems = {clip.stem for clip in clips}
+        updated = current | stems if hidden else current - stems
+        json_write(job / ARCHIVE_FILE, sorted(updated))
+
+
+def jobs_in(output: Path, *, include_hidden: bool = False) -> list[tuple[Path, list[Clip]]]:
     if not output.is_dir():
         return []
     jobs = []
@@ -137,11 +167,17 @@ def jobs_in(output: Path) -> list[tuple[Path, list[Clip]]]:
             source = Path(report["source"])
             duration = float(report["source_media"]["duration"])
             highlights = json_read(directory / "highlights.json")
+            # If visibility metadata is damaged, keep the videos visible rather than
+            # silently losing access. Mutations still refuse to overwrite bad metadata.
+            try:
+                hidden = hidden_stems(directory) if not include_hidden else set()
+            except (OSError, ValueError):
+                hidden = set()
             clips = []
             for item, data in zip(report["clips"], highlights):
                 video = next((name for name in item["files"] if name.endswith(".mp4")), "")
                 stem = Path(video).stem
-                if video == stem + ".mp4" and STEM.fullmatch(stem) and (directory / video).is_file():
+                if video == stem + ".mp4" and STEM.fullmatch(stem) and stem not in hidden and (directory / video).is_file():
                     clips.append(Clip(directory, source, report["source_sha256"], duration, stem,
                                       Highlight.model_validate(data)))
             if clips:
