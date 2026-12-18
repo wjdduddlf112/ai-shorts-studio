@@ -104,7 +104,8 @@ class BrandDialog(QDialog):
         self.music_db = self.spin(-60, 6, " dB", decimals=1)
         self.effects_db = self.spin(-60, 6, " dB", decimals=1)
         self.duck = self.spin(0, 100, " %")
-        self.signature = QCheckBox("시작·종료 시그니처 사용")
+        self.signature = QCheckBox("시작 우시 효과음 사용")
+        self.ending = QCheckBox("종료 효과음 사용")
         self.automatic = QCheckBox("발언과 장면 전환에 효과음 사용")
         self.sounds = {kind: AssetPicker(AUDIO_TYPES) for kind in SOUNDS}
         for picker in self.sounds.values():
@@ -135,7 +136,7 @@ class BrandDialog(QDialog):
                               ("발언 중 배경음악 덕킹 강도", self.duck)), "영상과 믹스")
         export = button("기본 효과음 6종 WAV 저장")
         export.clicked.connect(self.export_sounds)
-        tabs.addTab(self.form(("", self.signature), ("", self.automatic),
+        tabs.addTab(self.form(("", self.signature), ("", self.ending), ("", self.automatic),
                               *((SOUND_NAMES[kind], picker) for kind, picker in self.sounds.items()),
                               ("", export)), "효과음 등록")
 
@@ -211,6 +212,7 @@ class BrandDialog(QDialog):
         self.effects_db.setValue(brand.audio.effects_db)
         self.duck.setValue(brand.audio.ducking)
         self.signature.setChecked(brand.audio.signature)
+        self.ending.setChecked(brand.audio.ending)
         self.automatic.setChecked(brand.audio.automatic)
         for kind, picker in self.sounds.items():
             picker.set_path(brand.audio.effects.get(kind))
@@ -263,7 +265,7 @@ class BrandDialog(QDialog):
             music = self.music.value()
             data.update(self.title_values())
             data.update(intro=self.intro.value(), outro=self.outro.value(),
-                        audio={"signature": self.signature.isChecked(), "automatic": self.automatic.isChecked(),
+                        audio={"signature": self.signature.isChecked(), "ending": self.ending.isChecked(), "automatic": self.automatic.isChecked(),
                                "music": music, "effects": effects, "music_db": self.music_db.value(),
                                "effects_db": self.effects_db.value(), "ducking": self.duck.value()})
             selection = self.name.text().strip()

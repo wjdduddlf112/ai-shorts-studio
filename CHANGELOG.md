@@ -2,6 +2,7 @@
 
 ## v0.8.4
 
+- Enable a short opening whoosh by default; independent ending sound is opt-in.
 - Replace tonal beeps with original CC0 percussive impact, pop and whoosh sounds.
 - Default automatic mid-video effects off for new settings; preserve explicit existing settings and limit automatic effects to two, spaced at least eight seconds apart.
 - Keep music, custom sound files and signature controls. New default effect level is -18 dB.

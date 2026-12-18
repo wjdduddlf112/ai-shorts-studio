@@ -100,8 +100,8 @@ def plan_brand(source: Path, clip_start: float, timeline: Timeline, cues: list[C
     events: list[Effect] = []
     if brand.audio.signature:
         events.append(Effect("start", 0))
-        if base.duration >= EFFECT_LENGTH * 2:
-            events.append(Effect("end", base.duration - EFFECT_LENGTH))
+    if brand.audio.ending and base.duration >= EFFECT_LENGTH * 2:
+        events.append(Effect("end", base.duration - EFFECT_LENGTH))
     if brand.audio.automatic and timeline.duration >= 2:
         candidates = []
         for cue in cues:
@@ -143,9 +143,10 @@ def make_sound(kind: Sound, path: Path) -> Path:
         smooth += .22 * (noise - smooth)
         attack = min(1.0, t / .006)
         tail = min(1.0, max(0.0, (EFFECT_LENGTH - t) / .04))
-        if kind == "transition":
-            env = math.sin(math.pi * min(1.0, t / .42)) ** 2 if t < .42 else 0
-            value = 1.1 * (smooth - low) * env
+        if kind in ("start", "transition"):
+            length = .32 if kind == "start" else .42
+            env = math.sin(math.pi * t / length) ** 2 if t < length else 0
+            value = 1.8 * (smooth - low) * env
         elif kind in ("key", "stat"):
             value = .65 * (smooth - low) * math.exp(-t / .035)
             value += .35 * math.sin(math.tau * 145 * t) * math.exp(-t / .025)

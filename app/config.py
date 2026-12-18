@@ -153,6 +153,7 @@ class AutoEdit(ConfigModel):
 
 class BrandAudio(ConfigModel):
     signature: bool = True
+    ending: bool = False
     automatic: bool = False
     music: Path | None = None
     effects: dict[Sound, Path] = Field(default_factory=dict)
