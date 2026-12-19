@@ -1,3 +1,7 @@
+## 0.9.0
+
+- Semantic transcript section analysis before highlight discovery.
+
 ## 0.8.6
 
 - Separate title analysis, generation and verification.
