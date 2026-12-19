@@ -414,7 +414,7 @@ def compare_globally(ollama: Ollama, model: str, pool: list[Highlight],
     """Choose only qualified candidates, without changing timestamps or inventing text."""
     check()
     offered = {f"c{index + 1}": clip for index, clip in enumerate(pool)}
-    payload = {"video_outline": outline, "candidates": [
+    payload = {"video_outline": focused_outline(outline, min(c.start for c in pool), max(c.end for c in pool)), "candidates": [
         {"id": key, "start": round(clip.start, 3), "duration": round(clip.end - clip.start, 3),
          "initial_score": clip.score, "initial_method": clip.method, "editorial_scores": clip.scores,
          **global_excerpt(units, clip)}
@@ -481,6 +481,19 @@ def semantic_outline(ollama, model, units, progress=None):
     return outline
 
 
+def focused_outline(outline: list[dict], start: float, end: float) -> list[dict]:
+    """Keep chronological overview plus nearby detailed context within a bounded budget."""
+    if len(outline) <= 6:
+        return outline
+    nearest = sorted(range(len(outline)), key=lambda i: abs(outline[i]["time"] - (start + end) / 2))[:4]
+    overview = {round(i * (len(outline) - 1) / 5) for i in range(6)}
+    return [
+        item if i in nearest else {"time": item["time"],
+                                    "summary": str(item.get("summary", item.get("opening", "")))[:120]}
+        for i, item in enumerate(outline) if i in overview or i in nearest
+    ]
+
+
 def discover(transcript: Transcript, settings: Settings, hardware: Hardware, *, duration_hint: str | None = None, progress=None) -> tuple[list[Highlight], dict]:
     conf = settings.highlights
     model = ollama_profile(settings, hardware)
@@ -506,12 +519,13 @@ def discover(transcript: Transcript, settings: Settings, hardware: Hardware, *, 
         check()
         if progress:
             progress(52, f"하이라이트 분석 {index}/{len(review_windows)} · 후보 {len(collected)}개")
+        local_outline = focused_outline(outline, units[start].start, units[end - 1].end)
         options = options_for(units, start, end, conf)
         if not options:
             continue
         if active:
             try:
-                collected.extend(model_review(ollama, model, units, start, end, options, conf, outline))
+                collected.extend(model_review(ollama, model, units, start, end, options, conf, local_outline))
                 semantic_windows += 1
                 reviewed_windows += 1
                 used_ai = True
@@ -529,7 +543,7 @@ def discover(transcript: Transcript, settings: Settings, hardware: Hardware, *, 
                         progress(52, f"하이라이트 분석 {index}/{len(review_windows)} · 재시도")
                     shortlist_retries += 1
                     try:
-                        collected.extend(model_review(ollama, model, units, start, end, options, conf, outline,
+                        collected.extend(model_review(ollama, model, units, start, end, options, conf, local_outline,
                                                       semantic=False))
                         reviewed_windows += 1
                         used_ai = True
