@@ -1,3 +1,7 @@
+## 0.9.3
+
+- Persist thumbnail registration results and allow explicit retry from upload history.
+
 ## 0.9.2
 
 - Attempt thumbnail registration after video upload; report processing pending or failure separately.
