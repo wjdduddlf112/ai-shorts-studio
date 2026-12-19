@@ -1,3 +1,7 @@
+## 0.8.6
+
+- Separate title analysis, generation and verification.
+
 # 변경 이력
 
 ## v0.8.4
