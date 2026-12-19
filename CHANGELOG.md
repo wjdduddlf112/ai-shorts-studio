@@ -1,3 +1,7 @@
+## 1.0.0
+
+- Bound highlight context using chronological overview and nearby sections. Other planned quality improvements remain pending.
+
 ## 0.9.3
 
 - Persist thumbnail registration results and allow explicit retry from upload history.
