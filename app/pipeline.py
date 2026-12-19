@@ -244,7 +244,7 @@ class Pipeline:
             reviewed, corrections = review_subtitles(transcript, self.settings, self.hw)
         report["subtitle_review"] = corrections
         self._update(51, "highlight")
-        clips, review = discover(reviewed, self.settings, self.hw, progress=lambda stage: self._update(51, stage), **({"duration_hint": self.duration_hint} if self.duration_hint else {}))
+        clips, review = discover(reviewed, self.settings, self.hw, progress=self._update, **({"duration_hint": self.duration_hint} if self.duration_hint else {}))
         if self.candidate_selector is not None:
             pool = [Highlight.model_validate(item) for item in review.get("candidate_pool", [])]
             if pool:
@@ -273,7 +273,8 @@ class Pipeline:
             model = ollama_profile(self.settings, self.hw)
             titles = title_candidates(reviewed, clip, self.settings,
                                       model if model in self.hw.ollama_models else None,
-                                      use_ai=self.settings.highlights.mode == "auto")
+                                      use_ai=self.settings.highlights.mode == "auto",
+                                      progress=lambda stage: self._update(56 + int(40 * (index - 1) / len(clips)), f"쇼츠 {index}/{len(clips)} · {stage}"))
             json_write(target / f"{name}.titles.json", titles)
             if titles["candidates"]:
                 best = titles["candidates"][0]
