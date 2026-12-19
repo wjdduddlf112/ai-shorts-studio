@@ -738,7 +738,7 @@ class StudioWindow(QMainWindow):
         if image.is_file() and not receipt["duplicate"]:
             try:
                 progress(100, "썸네일 등록 확인")
-                receipt.update(self.publisher.register_thumbnail(receipt["video_id"], image, channel_id))
+                receipt.update(self.publisher.retry_thumbnail(receipt["video_id"], image, channel_id))
             except (OSError, RuntimeError, ValueError) as exc:
                 receipt.update(thumbnail_status="failed", thumbnail_error=str(exc))
         return receipt
