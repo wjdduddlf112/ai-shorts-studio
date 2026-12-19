@@ -1,3 +1,7 @@
+## 0.9.2
+
+- Attempt thumbnail registration after video upload; report processing pending or failure separately.
+
 ## 0.9.1
 
 - Display analysis counters, retry and title stages.
