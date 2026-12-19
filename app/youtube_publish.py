@@ -243,6 +243,40 @@ class Publisher:
             return Post.model_validate(record["post"])
         return None
 
+    def register_thumbnail(self, video_id: str, image: Path, channel_id: str) -> dict:
+        """Register only after processing; never initiate a video upload."""
+        check()
+        if not re.fullmatch(r"[A-Za-z0-9_-]{11}", video_id):
+            raise ValueError("잘못된 YouTube 영상 ID입니다.")
+        mime = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg"}.get(image.suffix.lower())
+        if not mime or not 4 <= image.stat().st_size <= 50 * 1024 * 1024:
+            raise ValueError("50MiB 이하 PNG 또는 JPEG 썸네일을 선택하세요.")
+        saved = self.vault.read("account")
+        if saved.get("channel", {}).get("id") != channel_id:
+            raise YouTubeError("연결된 채널을 확인하세요.")
+        headers = bearer(self.account.access(saved))
+        status = self.transport.request("GET",
+            f"https://www.googleapis.com/youtube/v3/videos?part=snippet,processingDetails&id={video_id}", headers)
+        if status.status != 200:
+            raise YouTubeError(error_text(status))
+        items = status.data.get("items", [])
+        if not items or items[0].get("snippet", {}).get("channelId") != channel_id:
+            raise YouTubeError("현재 채널의 영상이 아닙니다.")
+        state = items[0].get("processingDetails", {}).get("processingStatus")
+        if state != "succeeded":
+            return {"thumbnail_status": "pending" if state == "processing" else "unavailable",
+                    "processing_status": state}
+        check()
+        data = image.read_bytes()
+        if not 4 <= len(data) <= 50 * 1024 * 1024:
+            raise ValueError("썸네일 파일 크기를 확인하세요.")
+        reply = self.transport.request("POST",
+            f"https://www.googleapis.com/upload/youtube/v3/thumbnails/set?videoId={video_id}&uploadType=media",
+            headers | {"Content-Type": mime, "Content-Length": str(len(data))}, data)
+        if reply.status not in (200, 201):
+            raise YouTubeError(error_text(reply))
+        return {"thumbnail_status": "registered", "video_id": video_id}
+
     def publish(self, path: Path, post: Post, channel_id: str, progress) -> dict:
         check()
         snapshot = file_snapshot(path)

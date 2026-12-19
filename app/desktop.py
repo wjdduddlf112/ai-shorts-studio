@@ -732,6 +732,17 @@ class StudioWindow(QMainWindow):
         self.set_status(message)
         self.refresh_upload_states(message)
 
+    def publish_with_thumbnail(self, path, post, channel_id, progress, thumbnail=None):
+        receipt = self.publisher.publish(path, post, channel_id, progress)
+        image = thumbnail or path.with_suffix(".thumbnail.png")
+        if image.is_file() and not receipt["duplicate"]:
+            try:
+                progress(100, "썸네일 등록 확인")
+                receipt.update(self.publisher.register_thumbnail(receipt["video_id"], image, channel_id))
+            except (OSError, RuntimeError, ValueError) as exc:
+                receipt.update(thumbnail_status="failed", thumbnail_error=str(exc))
+        return receipt
+
     def prepare_publish(self):
         issues, channel = self.publish_issues()
         self.update_publish_button()
@@ -833,7 +844,7 @@ class StudioWindow(QMainWindow):
                 return
             self.progress.setValue(0)
             self.uploading_path = path
-            self.launch(lambda task: self.publisher.publish(path, post, channel["id"], task.progress.emit),
+            self.launch(lambda task: self.publish_with_thumbnail(path, post, channel["id"], task.progress.emit, clip.job / (clip.stem + ".thumbnail.png")),
                         self.upload_finished)
 
         self.launch(work, confirm)
@@ -875,6 +886,9 @@ class StudioWindow(QMainWindow):
             status += f" · 실제 공개 범위 {PRIVACY[actual]}"
         if receipt["scheduled"] and not receipt.get("actual_schedule"):
             status = "YouTube 업로드 완료 · 예약 상태를 YouTube Studio에서 확인하세요"
+        thumbnail = {"registered": "썸네일 등록 완료", "pending": "썸네일 등록 대기 (영상 처리 중)", "failed": "썸네일 등록 실패", "unavailable": "썸네일 등록 불가"}.get(receipt.get("thumbnail_status"))
+        if thumbnail:
+            status += f" · {thumbnail}"
         return f"{status} · https://youtu.be/{receipt['video_id']}"
 
     def auto_post(self, task, report, settings, posting):
@@ -904,7 +918,7 @@ class StudioWindow(QMainWindow):
                     metadata = apply_posting_template(metadata, posting)
                     post = Post(metadata=metadata, privacy=posting.get("privacy", "private"),
                                 made_for_kids=posting["made_for_kids"])
-                receipt = self.publisher.publish(path, post, channel, task.progress.emit)
+                receipt = self.publish_with_thumbnail(path, post, channel, task.progress.emit)
                 task.notice.emit(self.youtube_receipt(receipt), False)
         except (OSError, RuntimeError, ValueError) as exc:
             task.notice.emit(f"자동 게시를 중단했습니다. YouTube 게시 이력에서 확인하세요. {exc}", True)
