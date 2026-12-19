@@ -67,7 +67,9 @@ def test_ollama_ignores_remote_model_aliases(monkeypatch):
 def test_llm_selection_and_fallback(settings, hardware, korean_transcript, monkeypatch):
     import json
 
-    def select(_, model, prompt, schema, *, context_tokens, token_budget):
+    def select(_, model, prompt, schema, *, context_tokens=8192, token_budget, instruction=None):
+        if instruction is not None:
+            return {"summary": "작은 습관의 원리", "hook": "반복의 중요성"}
         assert model == "qwen2.5:1.5b"
         assert context_tokens == 8192 and token_budget == 1600
         data = json.loads(prompt.splitlines()[-1])
@@ -93,7 +95,7 @@ def test_llm_selection_and_fallback(settings, hardware, korean_transcript, monke
     monkeypatch.setattr(Ollama, "select", fail)
     clips, result = discover(korean_transcript, settings, hw)
     assert clips[0].method == "rules"
-    assert result["fallback_reasons"] == [f"0-{len(speech_units(korean_transcript)) - 1}: local server interrupted"]
+    assert result["fallback_reasons"] == ["Context analysis: local server interrupted", f"0-{len(speech_units(korean_transcript)) - 1}: local server interrupted"]
     assert result["semantic_windows"] == 0 and result["shortlist_retries"] == 0
     assert result["rule_windows"] == 1
 
