@@ -456,7 +456,7 @@ class SectionContext(BaseModel):
     hook: str = Field(max_length=240)
 
 
-def semantic_outline(ollama, model, units):
+def semantic_outline(ollama, model, units, progress=None):
     sections = []
     batch = []
     length = 0
@@ -469,8 +469,10 @@ def semantic_outline(ollama, model, units):
     if batch:
         sections.append(batch)
     outline = []
-    for section in sections:
+    for index, section in enumerate(sections, 1):
         check()
+        if progress:
+            progress(f"전체 맥락 분석 {index}/{len(sections)}")
         result = SectionContext.model_validate(ollama.select(
             model, json.dumps([u.text for u in section], ensure_ascii=False),
             SectionContext.model_json_schema(), token_budget=450,
@@ -479,7 +481,7 @@ def semantic_outline(ollama, model, units):
     return outline
 
 
-def discover(transcript: Transcript, settings: Settings, hardware: Hardware, *, duration_hint: str | None = None) -> tuple[list[Highlight], dict]:
+def discover(transcript: Transcript, settings: Settings, hardware: Hardware, *, duration_hint: str | None = None, progress=None) -> tuple[list[Highlight], dict]:
     conf = settings.highlights
     model = ollama_profile(settings, hardware)
     active = conf.mode == "auto" and model in hardware.ollama_models
@@ -494,13 +496,16 @@ def discover(transcript: Transcript, settings: Settings, hardware: Hardware, *, 
     context_status = "rules" if active else "disabled"
     if active and units:
         try:
-            outline = semantic_outline(ollama, model, units)
+            outline = semantic_outline(ollama, model, units, progress)
             context_status = "semantic"
         except (OllamaError, ValidationError) as exc:
             problems.append(f"Context analysis: {exc}")
             context_status = "fallback"
-    for start, end in windows(units, conf.max_seconds):
+    review_windows = list(windows(units, conf.max_seconds))
+    for index, (start, end) in enumerate(review_windows, 1):
         check()
+        if progress:
+            progress(f"하이라이트 분석 {index}/{len(review_windows)} · 후보 {len(collected)}개")
         options = options_for(units, start, end, conf)
         if not options:
             continue
@@ -555,6 +560,8 @@ def discover(transcript: Transcript, settings: Settings, hardware: Hardware, *, 
             try:
                 accepted = []
                 for index in range(0, len(pool), GLOBAL_POOL_LIMIT):
+                    if progress:
+                        progress(f"후보 비교 {index // GLOBAL_POOL_LIMIT + 1}/{(len(pool) + GLOBAL_POOL_LIMIT - 1) // GLOBAL_POOL_LIMIT}")
                     batch = pool[index:index + GLOBAL_POOL_LIMIT]
                     if len(batch) == 1:
                         accepted.extend(batch)

@@ -244,7 +244,7 @@ class Pipeline:
             reviewed, corrections = review_subtitles(transcript, self.settings, self.hw)
         report["subtitle_review"] = corrections
         self._update(51, "highlight")
-        clips, review = discover(reviewed, self.settings, self.hw, **({"duration_hint": self.duration_hint} if self.duration_hint else {}))
+        clips, review = discover(reviewed, self.settings, self.hw, progress=lambda stage: self._update(51, stage), **({"duration_hint": self.duration_hint} if self.duration_hint else {}))
         if self.candidate_selector is not None:
             pool = [Highlight.model_validate(item) for item in review.get("candidate_pool", [])]
             if pool:
