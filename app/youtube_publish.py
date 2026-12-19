@@ -180,7 +180,7 @@ class Publisher:
                 continue
             result.append({field: record.get(field) for field in
                            ("title", "channel", "privacy", "scheduled", "updated", "status", "video_id",
-                            "actual_privacy", "actual_schedule", "hidden")} |
+                            "actual_privacy", "actual_schedule", "hidden", "thumbnail_status", "thumbnail_path", "thumbnail_error")} |
                           {"key": key, "channel_id": key.split(":", 1)[0], "revision": self._revision(record),
                            "editable": self._editable(record)})
         return result
@@ -242,6 +242,26 @@ class Publisher:
         if record.get("status") in ("uploading", "retry", "cancelled"):
             return Post.model_validate(record["post"])
         return None
+
+    def retry_thumbnail(self, video_id: str, image: Path, channel_id: str) -> dict:
+        """Persist thumbnail results separately from the completed video upload."""
+        with file_lock(self.vault.root / "publish.lock"):
+            records = self.vault.read("uploads")
+            matches = [record for key, record in records.items()
+                       if key.split(":", 1)[0] == channel_id and record.get("video_id") == video_id
+                       and record.get("status") == "published"]
+            if len(matches) != 1:
+                raise YouTubeError("완료된 게시 이력을 확인하세요.")
+            record = matches[0]
+            record.update(thumbnail_path=str(image.resolve()), thumbnail_status="pending", thumbnail_error=None)
+            self.vault.write("uploads", records)
+            try:
+                result = self.register_thumbnail(video_id, image, channel_id)
+            except (OSError, RuntimeError, ValueError) as exc:
+                result = {"thumbnail_status": "failed", "thumbnail_error": str(exc)}
+            record.update(result)
+            self.vault.write("uploads", records)
+            return result
 
     def register_thumbnail(self, video_id: str, image: Path, channel_id: str) -> dict:
         """Register only after processing; never initiate a video upload."""

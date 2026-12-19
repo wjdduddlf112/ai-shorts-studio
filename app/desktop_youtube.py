@@ -282,6 +282,7 @@ class HistoryDialog(QDialog):
         self.remove_button = button("미완료 신청 삭제")
         self.studio_button = button("YouTube에서 수정")
         self.hide_button = button("이력 숨기기")
+        self.thumbnail_button = button("썸네일 재등록")
         self.detail = label("", "muted")
         self.detail.setWordWrap(True)
         self.error = label("", "error")
@@ -303,6 +304,7 @@ class HistoryDialog(QDialog):
         for control in (self.edit_button, self.remove_button, self.studio_button, self.hide_button):
             actions.addWidget(control)
         layout.addLayout(actions)
+        layout.addWidget(self.thumbnail_button)
         layout.addWidget(self.error)
         layout.addWidget(close)
         self.entries.currentRowChanged.connect(self.update_actions)
@@ -312,6 +314,7 @@ class HistoryDialog(QDialog):
         self.remove_button.clicked.connect(self.remove_pending)
         self.studio_button.clicked.connect(self.open_studio)
         self.hide_button.clicked.connect(self.toggle_hidden)
+        self.thumbnail_button.clicked.connect(self.retry_thumbnail)
         self.reload()
 
     def selected(self):
@@ -337,6 +340,9 @@ class HistoryDialog(QDialog):
                 state += " · 숨김"
             privacy = row.get("actual_privacy") or row["privacy"]
             detail = [row["channel"], PRIVACY.get(privacy, privacy), state]
+            thumbnail = {"registered": "썸네일 등록 완료", "pending": "썸네일 대기", "failed": "썸네일 실패", "unavailable": "썸네일 등록 불가"}.get(row.get("thumbnail_status"))
+            if thumbnail:
+                detail.append(thumbnail)
             if row["actual_schedule"] or row["scheduled"]:
                 detail.append("예약 " + (row["actual_schedule"] or row["scheduled"]))
             self.entries.addItem(row["title"] + "\n" + " · ".join(str(part) for part in detail))
@@ -354,6 +360,7 @@ class HistoryDialog(QDialog):
         self.remove_button.setEnabled(editable)
         self.studio_button.setEnabled(bool(row and (published or not row["editable"])))
         self.hide_button.setEnabled(published)
+        self.thumbnail_button.setEnabled(bool(published and row.get("video_id") and self.channel.get("id") == row["channel_id"]))
         self.hide_button.setText("이력 복원" if row and row["hidden"] else "이력 숨기기")
         if not row:
             detail = "게시 이력이 없습니다."
@@ -412,6 +419,30 @@ class HistoryDialog(QDialog):
                else "https://studio.youtube.com/")
         if not QDesktopServices.openUrl(QUrl(url)):
             self.error.setText("YouTube Studio를 열 수 없습니다.")
+
+    def retry_thumbnail(self):
+        row = self.selected()
+        if not row or not self.thumbnail_button.isEnabled():
+            return
+        image, _ = QFileDialog.getOpenFileName(self, "등록할 썸네일 선택",
+                                               row.get("thumbnail_path") or "", "Images (*.png *.jpg *.jpeg)")
+        if not image:
+            return
+        if QMessageBox.question(self, "썸네일 재등록", f"{row['title']}의 썸네일을 변경할까요?",
+                                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                                QMessageBox.StandardButton.No) != QMessageBox.StandardButton.Yes:
+            return
+        self.thumbnail_button.setEnabled(False)
+        try:
+            result = self.publisher.retry_thumbnail(row["video_id"], Path(image), row["channel_id"])
+            self.reload()
+            self.error.setText(result.get("thumbnail_error") or
+                               {"registered": "썸네일 등록 완료", "pending": "영상 처리 중입니다. 나중에 다시 시도하세요.",
+                                "unavailable": "썸네일 등록 불가"}.get(result["thumbnail_status"], "등록 실패"))
+        except (OSError, ValueError, RuntimeError) as exc:
+            self.error.setText(str(exc))
+        finally:
+            self.update_actions()
 
     def toggle_hidden(self):
         row = self.selected()
