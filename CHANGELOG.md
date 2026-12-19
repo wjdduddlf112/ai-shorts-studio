@@ -1,3 +1,7 @@
+## 0.9.1
+
+- Display analysis counters, retry and title stages.
+
 ## 0.9.0
 
 - Semantic transcript section analysis before highlight discovery.

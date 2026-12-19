@@ -42,7 +42,7 @@ def test_external_srt_pipeline_and_cache(settings, hardware, tmp_path, monkeypat
         def data(self):
             return {"duration": self.duration}
     monkeypatch.setattr(module, "probe", lambda _: MediaStub())
-    monkeypatch.setattr(module, "discover", lambda transcript, *_: ([], {"mode": "rules"}))
+    monkeypatch.setattr(module, "discover", lambda transcript, *_, **kwargs: ([], {"mode": "rules"}))
     pipeline = Pipeline(settings, hardware)
     def unwanted(*args):
         pytest.fail("Whisper must not run for a valid external SRT")
@@ -84,7 +84,7 @@ def test_manual_srt_override_and_whisper_unlink(settings, hardware, tmp_path, mo
         def data(self):
             return {"duration": self.duration}
     monkeypatch.setattr(module, "probe", lambda _: MediaStub())
-    monkeypatch.setattr(module, "discover", lambda transcript, *_: ([], {}))
+    monkeypatch.setattr(module, "discover", lambda transcript, *_, **kwargs: ([], {}))
     settings.whisper.srt_mode = "required"
     pipeline = Pipeline(settings, hardware)
     calls = []

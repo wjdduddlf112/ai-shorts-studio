@@ -226,7 +226,7 @@ def test_manual_candidate_review_cancel_preserves_automatic_job(settings, hardwa
     monkeypatch.setattr(module, "probe", lambda _: MediaStub())
     _, clips = _global_fixture()
     candidate = clips[0]
-    monkeypatch.setattr(module, "discover", lambda *args: ([], {"candidate_pool": [candidate.model_dump(mode="json")]}))
+    monkeypatch.setattr(module, "discover", lambda *args, **kwargs: ([], {"candidate_pool": [candidate.model_dump(mode="json")]}))
     pipe = module.Pipeline(settings, hardware)
     original = pipe.run(source)
     assert original["status"] == "no_highlights"
