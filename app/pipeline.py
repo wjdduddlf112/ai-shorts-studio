@@ -244,7 +244,11 @@ class Pipeline:
             reviewed, corrections = review_subtitles(transcript, self.settings, self.hw)
         report["subtitle_review"] = corrections
         self._update(51, "highlight")
-        clips, review = discover(reviewed, self.settings, self.hw, progress=self._update, **({"duration_hint": self.duration_hint} if self.duration_hint else {}))
+        analysis_started = time.monotonic()
+        def analysis_progress(value: int, stage: str) -> None:
+            elapsed = int(time.monotonic() - analysis_started)
+            self._update(value, f"{stage} · 경과 {elapsed // 60}분 {elapsed % 60:02d}초")
+        clips, review = discover(reviewed, self.settings, self.hw, progress=analysis_progress, **({"duration_hint": self.duration_hint} if self.duration_hint else {}))
         if self.candidate_selector is not None:
             pool = [Highlight.model_validate(item) for item in review.get("candidate_pool", [])]
             if pool:
