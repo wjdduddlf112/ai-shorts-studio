@@ -1,3 +1,7 @@
+## 1.0.1
+
+- Synthesize whole-video context from chronological section summaries, retaining section context on synthesis failure.
+
 ## 1.0.0
 
 - Bound highlight context using chronological overview and nearby sections. Other planned quality improvements remain pending.
